@@ -31,6 +31,7 @@ class FixtureBackend:
     def __init__(self, cfg=None):
         self.cfg = cfg
         self._data = {k: _load(k) for k in TABLES}
+        self._diodes = _load("staging_diode")
         # Apply the configured scope once so all fixture query paths agree.
         from ..config import Config
         self.allowed_families = tuple(getattr(cfg, "PRODUCT_FAMILIES", Config.PRODUCT_FAMILIES))
@@ -626,6 +627,38 @@ class FixtureBackend:
             rows = [r for r in self._data[tk] if r.get("SERIALNUMBER") == serial]
             out[tk] = rows[:row_cap]
         return out
+
+    def module_components(self, serial, limit, chip=None):
+        from ..columns import DIODE_COLUMNS, DIODE_LINK_COLUMNS
+        columns = DIODE_COLUMNS if chip is not None else DIODE_LINK_COLUMNS
+        matches = [r for r in self._diodes if r.get("LOT_NO") == serial
+                   and (chip is None or r.get("SERIAL_NUMBER") == chip)]
+        matches.sort(key=lambda r: (str(r.get("SHIP_DATE") or ""), str(r.get("SERIAL_NUMBER") or "")), reverse=True)
+        rows, seen = [], set()
+        for r in matches:
+            values = tuple(r.get(col) for col in columns)
+            if values in seen:
+                continue
+            seen.add(values)
+            rows.append(dict(zip(columns, values)))
+            if len(rows) >= limit:
+                break
+        return rows
+
+    def header_misc(self, header_id, limit):
+        from .spec import Filter
+        spec = QuerySpec(table_key="testheadermisc", filters=[Filter("TESTHEADERID", "eq", header_id)],
+                         sort_by="TESTHEADERMISCID")
+        rows, seen = [], set()
+        for row in self.query_all(spec, len(self._data["testheadermisc"])):
+            values = tuple(row.get(col) for col in TABLES["testheadermisc"]["columns"])
+            if values in seen:
+                continue
+            seen.add(values)
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+        return rows
 
     # -- custom query (demo) ----------------------------------------------
     def run_custom(self, raw_sql: str, binds: dict, row_cap: int, timeout_secs=None) -> dict:

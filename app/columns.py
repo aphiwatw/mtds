@@ -132,6 +132,21 @@ TABLES.update({
     },
 })
 
+# Operation-level attributes, linked to a specific run rather than its steps.
+TABLES["testheadermisc"] = {
+    "view": "testheadermisc_v", "pk": "TESTHEADERMISCID",
+    "columns": ["TESTHEADERMISCID", "TESTHEADERID", "SERIALNUMBER", "PRODUCTFAMILYNAME", "PARTNUMBER", "OPERATIONNAME", "TESTSTATION", "SITECODE", "SITENAME", "MISCINFO", "TESTMAPID", "PRODUCTID", "STARTTIME", "ENDTIME", "MISCDESC", "MISCVALUE", "CREATEDBY", "CREATEDDATE", "LASTMODIFIEDBY", "LASTMODIFIEDDATE"],
+    "numeric": {"TESTHEADERMISCID", "TESTHEADERID", "PARTNUMBER", "SITECODE", "TESTMAPID"},
+    "datetime": {"STARTTIME", "ENDTIME", "CREATEDDATE", "LASTMODIFIEDDATE"},
+    "opaque": {"PRODUCTID", "MISCVALUE"},
+}
+
+# This MES table has no product-family column or unique record ID. Access it
+# through exact module/chip queries, separately from the generic TDS grids.
+DIODE_VIEW = "TDSMES.d_staging_diode_data"
+DIODE_COLUMNS = ["LOT_NO", "DEVICE", "SERIAL_NUMBER", "LOT_NUMBER", "ITH", "S_EFF", "CENTER_WAVE", "VFWD", "RESIST", "VRVS", "SIGMA", "IOP", "PEAK_WAVE", "BW", "MPD", "SMSR", "PARDIV", "PAR_STEER", "PAR_PNT", "PERP_DIV", "PERP_PNT", "PEAK_POWER", "KINK_POWER", "KINK_CURRENT", "SHIP_DATE", "SHIP_TIME", "IOP60MW", "BOX_NUMBER", "MODULE_SERIAL_NUMBER", "IOP200MW", "LOW_PO_WAVE", "FIBERMOUNTLOT", "POP250MA", "CHIPSERIES", "WL_CURRENT1_F87", "WL_CURRENT2_F89", "DEVICE_FILE_NAME", "CREATEDBY", "CREATEDDATE", "LASTMODIFIEDBY", "LASTMODIFIEDDATE", "COC_TYPE", "WAFERID", "COC_PARTNUMBER"]
+DIODE_LINK_COLUMNS = ["LOT_NO", "SERIAL_NUMBER", "MODULE_SERIAL_NUMBER", "COC_PARTNUMBER", "WAFERID", "SHIP_DATE"]
+
 # The 13 operations in the demo product family, in nominal route order.
 OPERATION_ROUTE = [
     "PHOTO_VI", "LDLENS_AA", "BCLENS_AA", "Rx_FA_AA", "Tx_FA_AA",

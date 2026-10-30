@@ -1,0 +1,46 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const elements=new Map(),calls=[];
+function element(id){
+ if(elements.has(id)) return elements.get(id);
+ let html=''; const e={style:{},textContent:'',buttons:[],events:{},addEventListener(type,fn){this.events[type]=fn;},setAttribute(key,value){this[key]=value;},querySelectorAll(){return this.buttons;},querySelector(){if(!this.retry)this.retry=element(id+'retry');return this.retry;}};
+ Object.defineProperty(e,'innerHTML',{get:()=>html,set:value=>{html=value;e.buttons=[...value.matchAll(/data-chip-index="(\d+)"/g)].map(match=>({dataset:{chipIndex:match[1]},events:{},addEventListener(type,fn){this.events[type]=fn;},setAttribute(key,value){this[key]=value;}}));}});
+ elements.set(id,e);return e;
+}
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let handler;
+const ctx={console,Map,document:{getElementById:element},MTDS:{api:async path=>{calls.push(path);return handler(path);},qs:p=>new URLSearchParams(p).toString(),esc,fmt:v=>v==null?'(null)':esc(v),dt:v=>v==null?'(null)':esc(v)}};
+vm.createContext(ctx);vm.runInContext(fs.readFileSync('app/static/js/explorer-genealogy.js','utf8'),ctx);
+assert.equal(calls.length,0,'Bare page must not query either optional source');
+(async()=>{
+ handler=path=>path.includes('chip=')?{rows:[{LOT_NO:'MODULE',SERIAL_NUMBER:'CHIP<1>',ITH:74.595,SIGMA:0}],columns:['LOT_NO','SERIAL_NUMBER','ITH','SIGMA']}:{rows:[{LOT_NO:'MODULE',SERIAL_NUMBER:'CHIP<1>'},{LOT_NO:'MODULE',SERIAL_NUMBER:'CHIP<1>'}],capped:false};
+ await ctx.loadModuleGenealogy('MODULE');
+ const links=element('componentLinks');assert.equal(links.buttons.length,1,'Repeated chip mappings must display one chip');
+ assert(links.innerHTML.includes('CHIP&lt;1&gt;'));
+ await links.buttons[0].events.click();
+ assert.equal(new URLSearchParams(calls.at(-1).split('?')[1]).get('chip'),'CHIP<1>');
+ assert(element('componentDetail').innerHTML.includes('74.595'));
+ assert(element('componentDetail').innerHTML.includes('>0</td>'),'Zero-valued tests must remain visible');
+ const pending=[];handler=()=>new Promise(resolve=>pending.push(resolve));
+ const first=ctx.loadModuleGenealogy('OLD'),second=ctx.loadModuleGenealogy('NEW');
+ pending[1]({rows:[{LOT_NO:'NEW',SERIAL_NUMBER:'NEW_CHIP'}]});await second;
+ pending[0]({rows:[{LOT_NO:'OLD',SERIAL_NUMBER:'OLD_CHIP'}]});await first;
+ assert(links.innerHTML.includes('NEW_CHIP'));assert(!links.innerHTML.includes('OLD_CHIP'));
+ handler=()=>({rows:[],columns:[]});const host=element('misc');await ctx.loadOperationMisc(1,host);assert.equal(host.innerHTML,'');
+ handler=()=>({rows:[{MISCDESC:'Temperature',MISCVALUE:0}],columns:['MISCDESC','MISCVALUE']});await ctx.loadOperationMisc(2,host);assert(host.innerHTML.includes('Operation information'));assert(host.innerHTML.includes('>0</td>'));
+ handler=()=>{throw new Error('<denied>');};await ctx.loadOperationMisc(3,host);assert(host.innerHTML.includes('&lt;denied&gt;'));assert(host.querySelector().events.click);
+ const html=fs.readFileSync('app/templates/explorer.html','utf8');
+ vm.runInContext(html.slice(html.indexOf('async function toggleRun('),html.indexOf('async function toggleStep(')),ctx);
+ const miscHost=element('runmisc'),stepsHost=element('runsteps');
+ const container={innerHTML:'',querySelector:selector=>selector==='[data-run-misc]'?miscHost:stepsHost};
+ const makeRow=()=>({dataset:{thid:'136534197'},classList:{toggle:()=>true},querySelector:()=>container});
+ handler=path=>path.includes('/misc')?{rows:[{MISCDESC:'LDTemp',MISCVALUE:'25'}],columns:['MISCDESC','MISCVALUE']}:{rows:[]};
+ await ctx.toggleRun(makeRow());await new Promise(resolve=>setImmediate(resolve));
+ assert(miscHost.innerHTML.includes('LDTemp'),'Operation fields must survive an empty step list');
+ assert(stepsHost.innerHTML.includes('No steps recorded'));
+ ctx.cyc=()=>'(cycle)';ctx.MTDS.resultBadge=()=>'(result)';
+ handler=path=>{if(path.includes('/misc'))throw new Error('Optional view unavailable');return {rows:[{TESTHEADERSTEPID:1,OPERATIONSTEPNAME:'TestStep'}]};};
+ await ctx.toggleRun(makeRow());await new Promise(resolve=>setImmediate(resolve));
+ assert(miscHost.innerHTML.includes('Optional view unavailable'));
+ assert(stepsHost.innerHTML.includes('TestStep'),'Optional source failure must not block existing steps');
+ console.log('Explorer genealogy: lazy queries, clickable chip values, escaping, duplicate links, stale requests, optional operation fields and retry passed.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

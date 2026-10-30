@@ -56,6 +56,29 @@ def array_samples(raw):
 def register_explorer_routes(app, backend, cfg, require_auth):
     from .run_chart_cache import RunChartCache
     run_cache = RunChartCache(getattr(cfg, "RUN_CHART_CACHE_SECS", 30))
+    @app.get("/api/explorer/components")
+    @require_auth
+    def explorer_components():
+        from .columns import DIODE_COLUMNS, DIODE_LINK_COLUMNS
+        serial = request.args.get("serial", "").strip()
+        if not serial:
+            raise FilterError("A module serial number is required.")
+        chip = request.args.get("chip")
+        if chip is not None:
+            chip = chip.strip()
+            if not chip:
+                raise FilterError("A chip serial number is required.")
+        rows = backend.module_components(serial, cfg.MAX_ROW_CAP + 1, chip=chip)
+        return jsonify(serial=serial, chip=chip, rows=rows[:cfg.MAX_ROW_CAP], capped=len(rows) > cfg.MAX_ROW_CAP,
+                       row_cap=cfg.MAX_ROW_CAP, columns=DIODE_COLUMNS if chip is not None else DIODE_LINK_COLUMNS)
+
+    @app.get("/api/explorer/runs/<int:header_id>/misc")
+    @require_auth
+    def explorer_header_misc(header_id):
+        rows = backend.header_misc(header_id, cfg.MAX_ROW_CAP + 1)
+        return jsonify(rows=rows[:cfg.MAX_ROW_CAP], columns=TABLES["testheadermisc"]["columns"],
+                       capped=len(rows) > cfg.MAX_ROW_CAP, row_cap=cfg.MAX_ROW_CAP)
+
     def spec_for(table, step_id, record_id=None, columns=None):
         filters = [Filter("TESTHEADERSTEPID", "eq", step_id)]
         if record_id is not None:

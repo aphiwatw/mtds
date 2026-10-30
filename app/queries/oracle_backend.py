@@ -347,6 +347,31 @@ class OracleBackend:
                 break
         return latest
 
+    def module_components(self, serial, limit, chip=None):
+        from ..columns import DIODE_VIEW, DIODE_COLUMNS, DIODE_LINK_COLUMNS
+        columns = DIODE_COLUMNS if chip is not None else DIODE_LINK_COLUMNS
+        where, binds = "LOT_NO = :module_serial", {"module_serial": serial, "cap": limit}
+        if chip is not None:
+            where += " AND SERIAL_NUMBER = :chip_serial"
+            binds["chip_serial"] = chip
+        _, rows = self._run(
+            f"SELECT DISTINCT {', '.join(columns)} FROM {DIODE_VIEW} WHERE {where} "
+            "ORDER BY SHIP_DATE DESC NULLS LAST, SERIAL_NUMBER FETCH FIRST :cap ROWS ONLY", binds,
+            timeout_secs=self.cfg.EXPLORER_RUN_TIMEOUT_SECS)
+        return rows
+
+    def header_misc(self, header_id, limit):
+        from .spec import Filter
+        spec = QuerySpec(table_key="testheadermisc", filters=[Filter("TESTHEADERID", "eq", header_id)])
+        where, binds = self._where(spec)
+        binds["cap"] = limit
+        meta = TABLES["testheadermisc"]
+        _, rows = self._run(
+            f"SELECT DISTINCT {', '.join(meta['columns'])} FROM {_qualified(meta['view'], self.schema)}{where} "
+            "ORDER BY TESTHEADERMISCID FETCH FIRST :cap ROWS ONLY", binds,
+            timeout_secs=self.cfg.EXPLORER_RUN_TIMEOUT_SECS)
+        return rows
+
     # -- custom query ------------------------------------------------------
     def run_custom(self, raw_sql: str, binds: dict, row_cap: int, timeout_secs=None) -> dict:
         from ..security import named_bind_names, QueryExecutionError

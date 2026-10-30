@@ -473,3 +473,20 @@ test runs for the applied family and period. The raw-run CSV retains repeated
 tests and is limited to `MTDS_MAX_ROW_CAP` newest rows. Its response reports
 `X-Result-Capped`, and the page shows when narrowing the period is needed for
 a complete export. Summary CSV exports use the exact loaded chart snapshot.
+
+
+Test Data Explorer also shows module/chip genealogy from `TDSMES.d_staging_diode_data`.
+The full module serial matches `LOT_NO`; `SERIAL_NUMBER` is the clickable chip serial.
+Clicking a chip loads its recorded fields from that same table, scoped to both the
+module and chip. `MODULE_SERIAL_NUMBER` is retained as a source field; it is not
+used as a substitute for `LOT_NO`. Queries run only after Search or chip selection
+and are limited by `MTDS_MAX_ROW_CAP` and the Explorer query timeout. This MES
+source has no product-family column; it is always queried by the exact module.
+
+Expanding an operation loads any `TESTHEADERMISC_V` records with that exact
+`TESTHEADERID`, within the configured product families. Operation information
+appears above its steps only when records exist. Description/value pairs are shown
+with expandable full source fields, and duplicate view rows are removed. These
+optional queries fail independently, so step and measurement browsing still works
+if either additional source is unavailable. Fixture mode includes the two sample
+sheets from `TDS_SAMPLE_DATA.xlsx`.

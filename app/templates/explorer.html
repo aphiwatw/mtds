@@ -10,6 +10,13 @@
   <button class="btn btn-primary" id="searchBtn">Search</button>
 </div>
 
+<section class="card" id="componentGenealogy" style="display:none;margin-bottom:16px" aria-label="Module and chip genealogy">
+  <div class="card-head"><h3>Module / chip genealogy</h3></div>
+  <div class="card-body">
+    <div id="componentLinks" aria-live="polite"></div>
+    <div id="componentDetail" style="margin-top:12px" aria-live="polite"></div>
+  </div>
+</section>
 <div id="summary" class="hint" style="margin:-6px 0 12px;color:var(--ink-3)"></div>
 <div id="warn"></div>
 <div id="runs" class="drill"></div>
@@ -91,9 +98,10 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/explorer-assets.js') }}"></script>
+<script src="{{ url_for('static', filename='js/explorer-genealogy.js') }}"></script>
 <script>
 let COLS = null;
-let page = 1, pageSize = 25, lastTotal = 0;
+let page = 1, pageSize = 25, lastTotal = 0, searchRequest = 0;
 
 function params() {
   return { table: "testheader", serial: document.getElementById("f_serial").value.trim() };
@@ -103,9 +111,12 @@ async function search(resetPage) {
   if (resetPage) page = 1;
   if (!params().serial) { MTDS.toast("Enter a serial number.", true); return; }
   const p = Object.assign(params(), { page, page_size: pageSize, sort_by: "STARTTIME", sort_dir: "desc" });
+  const current = ++searchRequest;
+  if (resetPage) loadModuleGenealogy(p.serial);
   let d;
   try { d = await MTDS.api("/api/data?" + MTDS.qs(p)); }
-  catch (e) { MTDS.toast(e.message, true); return; }
+  catch (e) { if (current === searchRequest) MTDS.toast(e.message, true); return; }
+  if (current !== searchRequest) return;
   lastTotal = Math.min(d.total, d.row_cap);
   pageSize = d.page_size;
   document.getElementById("summary").textContent =
@@ -155,7 +166,10 @@ async function toggleRun(row) {
   const open = row.classList.toggle("open");
   if (!open || row.dataset.loaded) return;
   const thid = row.dataset.thid;
-  const body = row.querySelector(".run-body");
+  const container = row.querySelector(".run-body");
+  container.innerHTML = '<div data-run-misc></div><div data-run-steps><div class="loading"><span class="spinner"></span>Loading steps...</div></div>';
+  loadOperationMisc(thid, container.querySelector("[data-run-misc]"));
+  const body = container.querySelector("[data-run-steps]");
   let d;
   try {
     d = await MTDS.api("/api/data?" + MTDS.qs({ table: "testheaderstep", testheader_id: thid, sort_by: "SEQ", sort_dir: "asc", page_size: 500 }), { noWheel: true });

@@ -441,3 +441,10 @@ table.corr-table td .n { display: block; font-size: 10px; margin-top: 1px; }
 .query-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
 .query-binds { width: 100%; font-family: var(--mono); font-size: 12px; line-height: 1.5; resize: vertical; }
 @media (max-width: 1100px) { .query-workspace { grid-template-columns: minmax(0, 1fr); } }
+
+/* Explorer genealogy and operation detail tables. */
+.explorer-info thead th { cursor: default !important; }
+.explorer-fields tbody th { text-align: left; padding: 8px 12px; font-size: 12px; border-bottom: 1px solid var(--line-2); color: var(--ink-3); }
+.explorer-fields tbody td { white-space: normal !important; overflow-wrap: anywhere; }
+.explorer-info details > summary { cursor: pointer; padding: 6px 0; }
+#componentLinks button[aria-pressed="true"] { background: var(--blue-100); color: var(--blue-800); }
