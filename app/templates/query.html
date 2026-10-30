@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Query{% endblock %}
+{% block heading %}Custom Query{% endblock %}
+{% block subheading %}Read-only SQL with named parameters, bounded results, and CSV export{% endblock %}
+{% block content %}
+<div class="query-workspace">
+  <div style="min-width:0">
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h3>SQL editor</h3><span class="hint">Ctrl+Enter to run</span></div>
+      <div class="card-body">
+        <label class="field">SQL statement<textarea id="sql" class="sql-editor" rows="12" spellcheck="false" aria-label="SQL statement"></textarea></label>
+        <p class="hint">Filter by serial number, step ID, or dates for faster queries. The row limit bounds returned results, not database scan work.</p>
+        <label class="field">Bind parameters (JSON)
+          <textarea id="binds" class="query-binds" rows="3" spellcheck="false" aria-describedby="bindHelp"></textarea></label>
+        <div class="hint" id="bindHelp">Use named values, for example {"sn":"S32-2GVT91", "step_id":198643209}. Strings, numbers, and null are supported.</div>
+        <div class="filterbar" style="margin:12px 0">
+          <label class="field">Row limit<input type="number" id="queryLimit" min="1" max="{{ config.MAX_ROW_CAP }}" value="{{ [500, config.MAX_ROW_CAP]|min }}" step="1"></label>
+          <label class="field">Timeout (seconds)<input type="number" id="queryTimeout" min="1" max="{{ config.CUSTOM_QUERY_TIMEOUT_SECS }}" value="{{ [15, config.CUSTOM_QUERY_TIMEOUT_SECS]|min }}" step="1"></label>
+          <button class="btn" id="validateBtn">Validate</button>
+          <button class="btn btn-primary" id="runBtn">Run query</button>
+          <button class="btn" id="saveBtn">Save query</button>
+        </div>
+        <div id="validity" role="status" aria-live="polite" style="font-size:12.5px;min-height:20px"></div>
+        <div class="hint">Custom SQL uses the filters written in your statement. Configured families: {{ config.PRODUCT_FAMILIES|join(', ') }}.</div>
+        {% if config.DATA_BACKEND == 'fixture' %}<p class="hint">Fixture mode supports a single-view SELECT with one equality/LIKE filter and optional ORDER BY. Joins, aggregates, and multiple filters require Oracle.</p>{% endif %}
+      </div>
+    </div>
+    <div id="warn" role="status"></div>
+    <div class="card">
+      <div class="card-head"><h3>Results</h3><button class="btn" id="exportCsv" disabled>Export filtered CSV</button></div>
+      <div class="card-body">
+        <div class="filterbar" style="margin:0 0 10px">
+          <label class="field grow">Filter loaded rows<input type="search" id="resultFilter" placeholder="Search results" disabled></label>
+          <label class="field">Rows per page<select id="resultPageSize"><option>50</option><option>100</option><option>250</option></select></label>
+        </div>
+        <div class="hint" id="resultMeta" aria-live="polite" style="margin-bottom:10px"></div>
+        <div id="result" style="max-height:560px;overflow:auto"><div class="empty">Run a query to see results.</div></div>
+        <div class="pager"><button class="btn" id="resultPrev" disabled>Previous</button><span id="resultPageInfo"></span><button class="btn" id="resultNext" disabled>Next</button></div>
+      </div>
+    </div>
+  </div>
+  <aside>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h3>Query templates</h3></div>
+      <div class="card-body" style="display:flex;flex-direction:column;gap:6px">
+        {% for key, q in canonical.items() %}<button class="btn" style="justify-content:flex-start;text-align:left;white-space:normal" data-tmpl="{{ key }}">{{ q.label }}</button>{% endfor %}
+        <div class="hint">Array templates show metadata. Raw array values and CSV are available under Explorer steps.</div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h3>View and column reference</h3></div>
+      <div class="card-body">
+        <label class="field">Dataset<select id="schemaTable"></select></label>
+        <button class="btn" id="schemaInsert" style="margin:10px 0">Insert view name</button>
+        <div class="hint">Click a column to insert it at the editor cursor.</div>
+        <div id="schemaColumns" style="max-height:300px;overflow:auto;margin-top:8px"></div>
+      </div>
+    </div>
+    <div class="card"><div class="card-head"><h3>Saved queries</h3><span class="hint">This browser</span></div><div class="card-body" id="savedList"></div></div>
+  </aside>
+</div>
+<script id="canonical-data" type="application/json">{{ canonical|tojson }}</script>
+<script id="query-schema" type="application/json">{{ schema|tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/custom-query.js') }}"></script>{% endblock %}

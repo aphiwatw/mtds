@@ -1,0 +1,229 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block heading %}Manufacturing Dashboard{% endblock %}
+{% block subheading %}Yield, throughput, and failure hotspots across the test floor{% endblock %}
+{% block actions %}
+  <button class="btn" id="refreshBtn"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A8 8 0 106 17.65l1.42-1.42A6 6 0 1117 12h-3l4 4 4-4h-3a8 8 0 00-2.35-5.65z"/></svg>Refresh</button>
+{% endblock %}
+
+{% block content %}
+<div class="filterbar" id="filterbar">
+  <label class="field">Product family
+    <select id="f_family"></select></label>
+  <div class="field"><span>Duration time</span>
+    <div style="display:flex;gap:6px" role="group" aria-label="Duration time">
+      <button class="btn btn-primary" type="button" data-duration="1" aria-pressed="true">Last 24 hours</button>
+      <button class="btn" type="button" data-duration="3" aria-pressed="false">Last 3 days</button>
+      <button class="btn" type="button" data-duration="custom" aria-pressed="false">Custom</button>
+    </div>
+  </div>
+  <label class="field" id="customFromField" style="display:none">Datetime FROM
+    <input type="datetime-local" step="1" id="f_from"></label>
+  <label class="field" id="customToField" style="display:none">Datetime TO
+    <input type="datetime-local" step="1" id="f_to"></label>
+  <button class="btn btn-primary" id="applyBtn">Apply</button>
+</div>
+
+<div id="dashboardNotice" class="hint" role="status" style="margin-bottom:12px"></div>
+<div id="kpis" class="grid grid-4" style="margin-bottom:16px"></div>
+
+<div class="grid grid-2" style="margin-bottom:16px">
+  <div class="card">
+    <div class="card-head"><h3>Yield by operation</h3>
+      <button class="btn btn-ghost" data-png="opYield">PNG</button></div>
+    <div class="card-body"><canvas id="opYield" height="150"></canvas></div>
+  </div>
+  <div class="card">
+    <div class="card-head"><h3>Daily volume &amp; yield</h3>
+      <button class="btn btn-ghost" data-png="daily">PNG</button></div>
+    <div class="card-body"><canvas id="daily" height="150"></canvas></div>
+  </div>
+</div>
+
+<div class="grid grid-2" style="margin-bottom:16px">
+  <div class="card">
+    <div class="card-head"><h3>Top failing operations</h3><span class="hint">click a bar to explore</span></div>
+    <div class="card-body"><canvas id="topOps" height="170"></canvas></div>
+  </div>
+  <div class="card">
+    <div class="card-head"><h3>Top failing stations</h3><span class="hint">click a bar to explore</span></div>
+    <div class="card-body"><canvas id="topStations" height="170"></canvas></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><h3>Median cycle time per operation</h3><span class="hint">seconds below 1 minute; otherwise minutes</span></div>
+  <div class="card-body"><div id="cycleTiles" class="grid grid-4"></div></div>
+</div>
+<div class="card" style="margin-top:16px">
+  <div class="card-head"><h3>Latest 500 test runs</h3>
+    <span class="hint" id="latestMeta">Newest first by start time</span></div>
+  <div class="card-body">
+    <div class="hint" style="margin-bottom:10px">Testheader rows for the selected product family and period. CYCLETIME = ENDTIME - STARTTIME; seconds below 1 minute, otherwise minutes. Click a serial number to explore its tests.</div>
+    <div id="latestRuns" style="max-height:480px;overflow:auto" aria-live="polite"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let charts = {};
+const durationFilter = MTDS.durationFilters(load);
+function filters() {
+  const period = durationFilter.read();
+  return period && Object.assign({ family: document.getElementById("f_family").value }, period);
+}
+
+function drill(extra) {
+  const base = filters();
+  if (!base) return;
+  const f = Object.assign(base, extra || {});
+  location.href = "/explorer?" + MTDS.qs(f);
+}
+
+let latestRequest = 0;
+async function loadLatest(f) {
+  const request = ++latestRequest;
+  const mount = document.getElementById("latestRuns");
+  mount.textContent = "Loading latest test runs...";
+  document.getElementById("latestMeta").textContent = "Loading...";
+  try {
+    const data = await MTDS.api("/api/dashboard/latest?" + MTDS.qs(f));
+    if (request !== latestRequest) return;
+    MTDS.renderGrid(mount, {
+      columns: data.columns, rows: data.rows, numericCols: data.numeric,
+      datetimeCols: data.datetime, linkCols: ["SERIALNUMBER"],
+      cellFormatters: { CYCLETIME: MTDS.cycleTime },
+      onCellClick: (column, row) => {
+        location.href = "/explorer?" + MTDS.qs({ serial: row.SERIALNUMBER });
+      },
+    });
+    document.getElementById("latestMeta").textContent =
+      "Showing " + data.rows.length + " of up to " + data.limit + " rows; newest first";
+  } catch (error) {
+    if (request !== latestRequest) return;
+    mount.textContent = "Could not load latest test runs: " + error.message;
+    document.getElementById("latestMeta").textContent = "Load failed";
+  }
+}
+
+let dashboardRequest = 0;
+async function load() {
+  const f = filters();
+  if (!f) return;
+  const request = ++dashboardRequest;
+  const notice = document.getElementById("dashboardNotice");
+  notice.textContent = "Loading charts for the selected product family and period...";
+  Object.values(charts).forEach(chart => chart.destroy());
+  charts = {};
+  document.getElementById("kpis").textContent = "Loading dashboard totals...";
+  document.getElementById("cycleTiles").textContent = "";
+  loadLatest(f);
+  let d;
+  try { d = await MTDS.api("/api/dashboard?" + MTDS.qs(f)); }
+  catch (e) {
+    if (request !== dashboardRequest) return;
+    notice.textContent = "Charts could not be loaded. " + e.message + " Try Apply again.";
+    document.getElementById("kpis").textContent = "Dashboard totals unavailable.";
+    MTDS.toast(e.message, true);
+    return;
+  }
+  if (request !== dashboardRequest) return;
+  notice.textContent = d.kpis.total_runs ? "" : "No test runs found for the selected product family and period.";
+  if (!window.Chart) {
+    notice.textContent = "The chart library could not load. Check access to cdn.jsdelivr.net and refresh the page.";
+    return;
+  }
+
+  const k = d.kpis;
+  document.getElementById("kpis").innerHTML = `
+    <div class="kpi clickable" onclick="drill()"><div class="kpi-label">Units tested</div>
+      <div class="kpi-value">${MTDS.num(k.units_tested)}</div>
+      <div class="kpi-sub">${MTDS.num(k.distinct_serials)} distinct serials</div></div>
+    <div class="kpi"><div class="kpi-label">Total test runs</div>
+      <div class="kpi-value">${MTDS.num(k.total_runs)}</div>
+      <div class="kpi-sub">across all operations</div></div>
+    <div class="kpi"><div class="kpi-label">Overall pass rate</div>
+      <div class="kpi-value">${k.overall_pass_rate ?? "—"}<small>%</small></div>
+      <div class="kpi-sub">passed / total at header level</div></div>
+    <div class="kpi"><div class="kpi-label">First-pass yield</div>
+      <div class="kpi-value">${k.first_pass_yield ?? "—"}<small>%</small></div>
+      <div class="kpi-sub">passed on first attempt</div></div>`;
+
+  // yield by operation
+  const ops = d.by_operation;
+  mkChart("opYield", "bar", {
+    labels: ops.map(o => o.operation),
+    datasets: [{ label: "Pass %", data: ops.map(o => o.pass_rate),
+      backgroundColor: ops.map(o => MTDS.heatColor(o.pass_rate)), borderRadius: 3 }],
+  }, {
+    indexAxis: "y",
+    scales: { x: { min: 0, max: 100, ticks: { callback: v => v + "%" } } },
+    plugins: { legend: { display: false } },
+    onClick: (e, els) => { if (els.length) drill({ operation: ops[els[0].index].operation }); },
+  });
+
+  // daily volume + yield (combo)
+  const days = d.daily;
+  mkChart("daily", "bar", {
+    labels: days.map(x => x.day.slice(5)),
+    datasets: [
+      { type: "bar", label: "Runs", data: days.map(x => x.runs), backgroundColor: MTDS.blue.p300, yAxisID: "y", borderRadius: 3 },
+      { type: "line", label: "Yield %", data: days.map(x => x.yield), borderColor: MTDS.blue.p700, backgroundColor: MTDS.blue.p700, yAxisID: "y1", tension: .3, pointRadius: 2 },
+    ],
+  }, {
+    scales: {
+      y: { position: "left", title: { display: true, text: "Runs" } },
+      y1: { position: "right", min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { callback: v => v + "%" } },
+    },
+  });
+
+  // top failing ops
+  const tfo = d.top_failing_operations;
+  mkChart("topOps", "bar", {
+    labels: tfo.map(o => o.operation),
+    datasets: [{ label: "Failures", data: tfo.map(o => o.failed), backgroundColor: MTDS.blue.fail, borderRadius: 3 }],
+  }, {
+    plugins: { legend: { display: false } },
+    onClick: (e, els) => { if (els.length) drill({ operation: tfo[els[0].index].operation, result: "Failed" }); },
+  });
+
+  // top failing stations
+  const tfs = d.top_failing_stations;
+  mkChart("topStations", "bar", {
+    labels: tfs.map(o => o.station),
+    datasets: [{ label: "Failures", data: tfs.map(o => o.failed), backgroundColor: MTDS.blue.p500, borderRadius: 3 }],
+  }, {
+    plugins: { legend: { display: false } },
+    onClick: (e, els) => { if (els.length) drill({ station: tfs[els[0].index].station, result: "Failed" }); },
+  });
+
+  // cycle time tiles
+  document.getElementById("cycleTiles").innerHTML = ops
+    .filter(o => o.median_cycle_min != null)
+    .sort((a, b) => b.median_cycle_min - a.median_cycle_min)
+    .map(o => `<div class="kpi"><div class="kpi-label">${MTDS.esc(o.operation)}</div>
+      <div class="kpi-value" style="font-size:24px">${MTDS.cycleTime(o.median_cycle_min)}</div></div>`)
+    .join("");
+}
+
+function mkChart(id, type, data, options) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), {
+    type, data, options: Object.assign({ responsive: true, maintainAspectRatio: false }, options || {}),
+  });
+}
+
+(async function init() {
+  const lk = { families: {{ config.PRODUCT_FAMILIES | tojson }}, parameters: [] };
+  MTDS.fillSelect(document.getElementById("f_family"), lk.families, "All configured families");
+  document.getElementById("applyBtn").addEventListener("click", load);
+  document.getElementById("refreshBtn").addEventListener("click", load);
+  document.querySelectorAll("[data-png]").forEach(b =>
+    b.addEventListener("click", () => MTDS.exportChartPNG(charts[b.dataset.png], b.dataset.png)));
+  document.getElementById("latestRuns").textContent = "Choose a product family and period, then click Apply or a duration button.";
+  document.getElementById("latestMeta").textContent = "Waiting for selection";
+  document.getElementById("kpis").textContent = "Click Apply or a duration button to load dashboard data.";
+})();
+</script>
+{% endblock %}

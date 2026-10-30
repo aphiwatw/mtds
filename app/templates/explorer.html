@@ -1,0 +1,709 @@
+{% extends "base.html" %}
+{% block title %}Explorer{% endblock %}
+{% block heading %}Test Data Explorer{% endblock %}
+{% block subheading %}Drill from test runs → steps → measurements, string params &amp; images{% endblock %}
+
+{% block content %}
+<div class="filterbar">
+  <label class="field grow">Serial number
+    <input type="text" id="f_serial" placeholder="e.g. S32-2GVT91" autocomplete="off"></label>
+  <button class="btn btn-primary" id="searchBtn">Search</button>
+</div>
+
+<div id="summary" class="hint" style="margin:-6px 0 12px;color:var(--ink-3)"></div>
+<div id="warn"></div>
+<div id="runs" class="drill"></div>
+<div id="pager" class="pager" style="display:none">
+  <button class="btn" id="prevBtn">‹ Prev</button>
+  <span id="pageInfo"></span>
+  <button class="btn" id="nextBtn">Next ›</button>
+  <span class="spacer"></span>
+  <button class="btn" id="exportCsv"><svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>CSV</button>
+  <button class="btn" id="exportXlsx">XLSX</button>
+</div>
+
+<!-- Image lightbox: opens the image served by /api/image (works from an
+     http page, unlike a blocked file:// link). Shows a path + copy fallback
+     when the share isn't reachable from the app host. -->
+<div id="imgModal" class="modal-overlay" aria-hidden="true">
+  <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="imgModalTitle">
+    <div class="modal-head">
+      <h3 id="imgModalTitle">Image</h3>
+      <div style="display:flex;gap:8px;align-items:center">
+        <a class="btn btn-ghost" id="imgModalDownload" href="#" download>Download</a>
+        <button class="modal-close" id="imgModalClose" title="Close" aria-label="Close">&times;</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="img-stage">
+        <img id="imgModalPic" alt="" />
+        <div id="imgModalFallback" class="img-fallback" style="display:none">
+          <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
+          <div>This image can't be loaded from the server.</div>
+          <div class="muted">The file share may not be mounted on the app host. Copy the path and open it directly on a machine that can reach the share.</div>
+          <button class="btn" id="imgModalCopy">Copy path</button>
+        </div>
+      </div>
+      <div class="img-modal-path" id="imgModalPath"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Measurement-only run chart: automatic latest points and editable limits/range. -->
+<div id="runModal" class="modal-overlay" aria-hidden="true">
+  <div class="modal-card modal-wide" role="dialog" aria-modal="true" aria-labelledby="runTitle">
+    <div class="modal-head">
+      <div>
+        <h3 id="runTitle">Run chart</h3>
+        <div id="runSubtitle" class="hint" style="margin-top:2px"></div>
+      </div>
+      <button class="modal-close" id="runClose" title="Close" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="filterbar" style="margin-bottom:12px">
+        <label class="field">Start
+          <input type="datetime-local" id="run_from" step="1"></label>
+        <label class="field">End
+          <input type="datetime-local" id="run_to" step="1"></label>
+        <button class="btn btn-primary" id="run_apply">Plot</button>
+        <label class="field">Points<input type="number" id="run_limit" min="1" max="{{ config.MAX_ROW_CAP }}" step="1" value="500"></label>
+        <label class="field">Scope<select id="run_scope"><option value="context">Same product / operation / step</option><option value="serial">This serial only</option></select></label>
+        <span class="hint" id="run_meta" style="margin-left:auto"></span>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+        <span class="hint">Scroll to zoom · drag to pan · Shift+drag to box-zoom</span>
+        <button class="btn btn-ghost" id="run_reset_zoom">Reset zoom</button>
+      </div>
+      <div id="runStatRow" class="stat-row" style="margin-bottom:10px"></div>
+      <div id="runSigmaNote" class="hint" style="margin-bottom:10px"></div>
+      <div style="position:relative;height:300px">
+        <canvas id="runChart"></canvas>
+        <div id="runLoading" class="chart-loading" style="display:none">
+          <span class="spinner"></span><span id="runLoadingMsg">Querying…</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/explorer-assets.js') }}"></script>
+<script>
+let COLS = null;
+let page = 1, pageSize = 25, lastTotal = 0;
+
+function params() {
+  return { table: "testheader", serial: document.getElementById("f_serial").value.trim() };
+}
+
+async function search(resetPage) {
+  if (resetPage) page = 1;
+  if (!params().serial) { MTDS.toast("Enter a serial number.", true); return; }
+  const p = Object.assign(params(), { page, page_size: pageSize, sort_by: "STARTTIME", sort_dir: "desc" });
+  let d;
+  try { d = await MTDS.api("/api/data?" + MTDS.qs(p)); }
+  catch (e) { MTDS.toast(e.message, true); return; }
+  lastTotal = Math.min(d.total, d.row_cap);
+  pageSize = d.page_size;
+  document.getElementById("summary").textContent =
+    d.total + " test run" + (d.total === 1 ? "" : "s") + " match.";
+  document.getElementById("warn").innerHTML = d.capped
+    ? '<div class="warn-banner">⚠ Result capped at ' + d.row_cap + ' rows — narrow the filters for a complete view.</div>' : "";
+  renderRuns(d.rows);
+  const pg = document.getElementById("pager");
+  pg.style.display = d.total > 0 ? "flex" : "none";
+  document.getElementById("pageInfo").textContent =
+    "Page " + page + " of " + Math.max(1, Math.ceil(lastTotal / pageSize));
+  document.getElementById("prevBtn").disabled = page <= 1;
+  document.getElementById("nextBtn").disabled = page >= Math.ceil(lastTotal / pageSize);
+}
+
+function cyc(s, e) {
+  if (!s || !e) return MTDS.fmt(null);
+  return MTDS.cycleTime((new Date(e) - new Date(s)) / 60000);
+}
+
+function renderRuns(rows) {
+  const host = document.getElementById("runs");
+  if (!rows.length) {
+    host.innerHTML = '<div class="empty"><svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm0 16H5V5h14v14z"/></svg><div>No test runs match this exact serial number in the configured product families.</div></div>';
+    return;
+  }
+  host.innerHTML = rows.map((r, i) => `
+    <div class="run-row" data-thid="${r.TESTHEADERID}" data-serial="${MTDS.esc(r.SERIALNUMBER)}">
+      <div class="run-head">
+        <svg class="chev" viewBox="0 0 24 24" width="16"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
+        <div><div class="run-meta-label">Operation</div><div class="run-meta-val">${MTDS.esc(r.OPERATIONNAME)}</div></div>
+        <div><div class="run-meta-label">Serial</div><div class="run-meta-val">${MTDS.esc(r.SERIALNUMBER)}</div></div>
+        <div><div class="run-meta-label">Station</div><div class="run-meta-val">${MTDS.fmt(r.TESTSTATION)}</div></div>
+        <div><div class="run-meta-label">Operator</div><div class="run-meta-val">${MTDS.fmt(r.OPERATORID)}</div></div>
+        <div><div class="run-meta-label">Start · cycle</div><div class="run-meta-val">${MTDS.dt(r.STARTTIME)}<br><span class="muted">${cyc(r.STARTTIME, r.ENDTIME)}</span></div></div>
+        <div style="text-align:right">${MTDS.resultBadge(r.RESULT)}</div>
+      </div>
+      <div class="run-body"><div class="loading"><span class="spinner"></span> Loading steps…</div></div>
+    </div>`).join("");
+
+  host.querySelectorAll(".run-row").forEach((row) => {
+    row.querySelector(".run-head").addEventListener("click", () => toggleRun(row));
+  });
+}
+
+async function toggleRun(row) {
+  const open = row.classList.toggle("open");
+  if (!open || row.dataset.loaded) return;
+  const thid = row.dataset.thid;
+  const body = row.querySelector(".run-body");
+  let d;
+  try {
+    d = await MTDS.api("/api/data?" + MTDS.qs({ table: "testheaderstep", testheader_id: thid, sort_by: "SEQ", sort_dir: "asc", page_size: 500 }), { noWheel: true });
+  } catch (e) { body.innerHTML = '<div class="muted">Error: ' + MTDS.esc(e.message) + "</div>"; return; }
+  row.dataset.loaded = "1";
+  if (!d.rows.length) { body.innerHTML = '<div class="muted">No steps recorded for this run.</div>'; return; }
+  row._steps = new Map(d.rows.map(step => [String(step.TESTHEADERSTEPID), step]));
+  body.innerHTML = '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);margin-bottom:8px;font-weight:600">Steps (Level 2) — ordered by SEQ</div>' +
+    d.rows.map((s) => `
+      <div class="step-row" data-thsid="${s.TESTHEADERSTEPID}" data-serial="${MTDS.esc(s.SERIALNUMBER)}">
+        <div class="step-head">
+          <svg class="chev" viewBox="0 0 24 24" width="14"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>
+          <span class="muted">#${MTDS.fmt(s.SEQ)}</span>
+          <span><b>${MTDS.fmt(s.OPERATIONSTEPNAME)}</b></span>
+          <span class="muted">${MTDS.fmt(s.RECIPENAME)}<br>Temperature: ${MTDS.fmt(s.TEMPERATURE)}</span>
+          <span class="muted">${cyc(s.STARTDATETIME, s.ENDDATETIME)}</span>
+          <span style="text-align:right">${MTDS.resultBadge(s.RESULT)}</span>
+        </div>
+        <div class="step-body"><div class="loading"><span class="spinner"></span> Loading parameters…</div></div>
+      </div>`).join("");
+  body.querySelectorAll(".step-row").forEach((sr) => {
+    sr._step = row._steps.get(sr.dataset.thsid);
+    sr.querySelector(".step-head").addEventListener("click", () => toggleStep(sr));
+  });
+}
+
+async function toggleStep(sr) {
+  const open = sr.classList.toggle("open");
+  if (!open || sr.dataset.loaded) return;
+  sr.dataset.loaded = "1";
+  const thsid = sr.dataset.thsid;
+  const body = sr.querySelector(".step-body");
+  body.innerHTML = `
+    <div class="step-conditions" style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px">
+      ${[ ["Temperature", "TEMPERATURE"], ["Test type", "TESTTYPE"], ["Sample rate", "SAMPLERATE"], ["Miscellaneous", "MISCINFO"], ["Step type", "STEPTYPE"], ["Step group", "STEPGROUP"] ].map(([label, key]) => '<div><span class="muted">' + label + '</span><br><b>' + MTDS.fmt((sr._step || {})[key]) + '</b></div>').join("")}
+    </div>
+    <div class="tabs" style="flex-wrap:wrap">
+      <div class="tab active" data-tab="meas">Measurements</div>
+      <div class="tab" data-tab="strp">String measurements</div>
+      <div class="tab" data-tab="imgs">Images</div>
+      <div class="tab" data-tab="attachments">Attachments</div>
+      <div class="tab" data-tab="arrays">Array charts</div>
+    </div>
+    <div class="tabpane active" data-pane="meas"><div class="loading"><span class="spinner"></span></div></div>
+    <div class="tabpane" data-pane="strp"></div>
+    <div class="tabpane" data-pane="imgs"></div>
+    <div class="tabpane" data-pane="attachments"></div>
+    <div class="tabpane" data-pane="arrays"></div>`;
+  body.querySelectorAll(".tab").forEach((t) => {
+    t.addEventListener("click", () => {
+      body.querySelectorAll(".tab").forEach(x => x.classList.remove("active"));
+      body.querySelectorAll(".tabpane").forEach(x => x.classList.remove("active"));
+      t.classList.add("active");
+      const pane = body.querySelector('[data-pane="' + t.dataset.tab + '"]');
+      pane.classList.add("active");
+      loadPane(t.dataset.tab, thsid, pane);
+    });
+  });
+  loadPane("meas", thsid, body.querySelector('[data-pane="meas"]'));
+}
+
+async function loadPane(kind, thsid, pane, pageNumber = 1) {
+  if (kind === "attachments" || kind === "arrays") {
+    if (pane.dataset.loaded) return;
+    pane.dataset.loaded = "1";
+    pane.innerHTML = '<div class="loading"><span class="spinner"></span>Loading...</div>';
+    try { await (kind === "attachments" ? loadAttachments(thsid, pane) : loadArrays(thsid, pane)); }
+    catch (error) { delete pane.dataset.loaded; pane.textContent = "Could not load: " + error.message + ". Click the tab to retry."; }
+    return;
+  }
+  if (pane.dataset.loaded) return;
+  pane.dataset.loaded = "1";
+  const map = { meas: "measurement", strp: "stringmeasurement", imgs: "imagedata" };
+  const table = map[kind];
+  let d;
+  try {
+    d = await MTDS.api("/api/data?" + MTDS.qs({ table, testheaderstep_id: thsid, page: pageNumber, page_size: 500 }), { noWheel: true });
+  } catch (e) { delete pane.dataset.loaded; pane.innerHTML = '<div class="muted">Error: ' + MTDS.esc(e.message) + "</div>"; return; }
+
+  if (kind === "imgs") { renderImages(d.rows, pane); return; }
+
+  if (!d.rows.length) { pane.innerHTML = '<div class="muted" style="padding:10px">No ' + (kind === "meas" ? "measurements" : "string parameters") + ' for this step.</div>'; return; }
+
+  // sensible default visible columns
+  const defaults = kind === "meas"
+    ? ["PARAMETERNAME", "VALUEMEAN", "VALUEMIN", "VALUEMAX", "UNITS", "SPECMIN", "SPECMAX", "COMPOPERATOR", "RESULT"]
+    : ["PARAMETERNAME", "VALUESTRING", "SPECSTRING", "COMPOPERATOR", "UNITS", "CONDITIONS", "STATUS", "RESULT"];
+  const meta = Object.assign({}, COLS[table]);
+  if (kind === "meas") meta.columns = meta.columns.filter(column => !["STATUS", "CONDITIONS"].includes(column));
+  let visible = defaults.filter(c => meta.columns.includes(c));
+  let sortBy = null, sortDir = "asc";
+
+  const ctrl = document.createElement("div");
+  ctrl.style.cssText = "display:flex;justify-content:flex-end;gap:8px;margin-bottom:8px";
+  ctrl.innerHTML = '<button class="btn" data-cp>Columns ▾</button>' +
+    '<button class="btn" data-csv><svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>CSV</button>' +
+    '<button class="btn" data-xlsx>XLSX</button>';
+  pane.innerHTML = "";
+  pane.appendChild(ctrl);
+  const gridMount = document.createElement("div");
+  pane.appendChild(gridMount);
+  const pages = Math.ceil(Math.min(d.total, d.row_cap) / d.page_size);
+  if (pages > 1) {
+    const pager = document.createElement("div");
+    pager.className = "pager";
+    pager.innerHTML = '<button class="btn" data-prev>Previous</button><span>Page ' + pageNumber + ' of ' + pages + '</span><button class="btn" data-next>Next</button>';
+    pager.querySelector("[data-prev]").disabled = pageNumber <= 1;
+    pager.querySelector("[data-next]").disabled = pageNumber >= pages;
+    [["[data-prev]", -1], ["[data-next]", 1]].forEach(([selector, delta]) => pager.querySelector(selector).addEventListener("click", () => {
+      delete pane.dataset.loaded;
+      loadPane(kind, thsid, pane, pageNumber + delta);
+    }));
+    pane.appendChild(pager);
+  }
+
+
+  function draw() {
+    let rows = d.rows.slice();
+    if (sortBy) {
+      rows.sort((a, b) => {
+        const x = a[sortBy], y = b[sortBy];
+        if (x == null) return 1; if (y == null) return -1;
+        return (x > y ? 1 : x < y ? -1 : 0) * (sortDir === "desc" ? -1 : 1);
+      });
+    }
+    MTDS.renderGrid(gridMount, {
+      columns: visible, rows,
+      numericCols: meta.numeric, datetimeCols: meta.datetime,
+      oosPredicate: kind === "meas" ? oosRow : null,
+      // Only numeric measurement parameters offer run charts. The modal
+      // waits for Plot and defaults to a bounded period around this record.
+      linkCols: kind === "meas" ? ["PARAMETERNAME"] : [],
+      onCellClick: kind === "meas" ? (col, row) => openParamRunChart(row) : null,
+      sortBy, sortDir,
+      onSort: (c) => { if (sortBy === c) sortDir = sortDir === "asc" ? "desc" : "asc"; else { sortBy = c; sortDir = "asc"; } draw(); },
+    });
+  }
+  draw();
+
+  MTDS.columnPicker(ctrl.querySelector("[data-cp]"), meta.columns, visible, (sel) => { visible = sel; draw(); });
+  const exParams = { table, testheaderstep_id: thsid, columns: visible };
+  ctrl.querySelector("[data-csv]").addEventListener("click", () => MTDS.download(MTDS.exportUrl(Object.assign({}, exParams, { columns: visible }), "csv")));
+  ctrl.querySelector("[data-xlsx]").addEventListener("click", () => MTDS.download(MTDS.exportUrl(Object.assign({}, exParams, { columns: visible }), "xlsx")));
+}
+
+function oosRow(r) {
+  // out of spec when a numeric mean violates GELE spec bounds
+  const v = r.VALUEMEAN;
+  if (typeof v !== "number") return false;
+  const lo = r.SPECMIN, hi = r.SPECMAX;
+  if (typeof lo === "number" && v < lo) return true;
+  if (typeof hi === "number" && v > hi) return true;
+  return r.RESULT === "Failed";
+}
+
+function imgServeUrl(rawPath, download) {
+  // Route image requests through the backend, which streams the bytes from the
+  // configured share root. This works from an http(s) page, unlike a raw
+  // file:// UNC path (which browsers silently refuse to open).
+  if (!rawPath) return null;
+  const p = MTDS.qs({ path: rawPath, download: download ? "1" : "" });
+  return "/api/image?" + p;
+}
+
+function renderImages(rows, pane) {
+  if (!rows.length) { pane.innerHTML = '<div class="muted" style="padding:10px">No images captured for this step.</div>'; return; }
+  pane.innerHTML = '<div class="img-cards">' + rows.map((r, i) => {
+    const path = r.ARCHIVEFILENAME || r.FILENAMELONG || r.IMAGEDATAFILENAME;
+    const serveUrl = imgServeUrl(path, false);
+    const hasPath = !!path;
+    // Thumbnail: actual <img> served by the backend; falls back to the generic
+    // icon if the byte stream 404s (share not reachable / file missing).
+    const thumb = hasPath
+      ? `<a class="img-thumb img-link" data-lightbox="${i}" href="#" title="Open image">
+           <img class="img-thumb-pic" src="${MTDS.esc(serveUrl)}" alt="${MTDS.fmt(r.IMAGENAME)}"
+                onerror="this.classList.add('img-broken');this.removeAttribute('src')">
+           <svg class="img-thumb-fallback" viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg>
+         </a>`
+      : `<div class="img-thumb"><svg viewBox="0 0 24 24"><path d="M21 19V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2zM8.5 13.5l2.5 3 3.5-4.5 4.5 6H5l3.5-4.5z"/></svg></div>`;
+    const nameHtml = hasPath
+      ? `<a href="#" data-lightbox="${i}" class="img-name-link">${MTDS.fmt(r.IMAGENAME)} <svg class="ext-ico" viewBox="0 0 24 24"><path d="M14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7zM19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7h-2v7z"/></svg></a>`
+      : `<b>${MTDS.fmt(r.IMAGENAME)}</b>`;
+    const linkRow = hasPath
+      ? `<div class="path"><span title="${MTDS.esc(path)}">${MTDS.fmt(path)}</span>
+           <button class="btn btn-ghost btn-xs" data-copy="${MTDS.esc(path)}" title="Copy path">Copy</button></div>`
+      : `<div class="path">${MTDS.fmt(path)}</div>`;
+    return `
+    <div class="img-card" data-path="${MTDS.esc(path || "")}" data-name="${MTDS.esc(r.IMAGENAME || "")}">
+      ${thumb}
+      <div class="img-info">
+        <div>${nameHtml}</div>
+        <div class="k">Position ${MTDS.fmt(r.POSITION)} · Temp ${MTDS.fmt(r.TEMPERATURE)} · FileExist ${MTDS.fmt(r.FILEEXIST)}</div>
+        <div class="k" style="margin-top:4px">${MTDS.resultBadge(r.RESULT)}</div>
+        ${linkRow}
+      </div>
+    </div>`;
+  }).join("") + "</div>";
+
+  // Lightbox openers (thumbnail + name link).
+  pane.querySelectorAll("[data-lightbox]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      const card = el.closest(".img-card");
+      openLightbox(card.dataset.path, card.dataset.name);
+    });
+  });
+  // Copy-path buttons (fallback for when the share isn't reachable).
+  pane.querySelectorAll("[data-copy]").forEach((b) => {
+    b.addEventListener("click", async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      try { await navigator.clipboard.writeText(b.dataset.copy); MTDS.toast("Path copied."); }
+      catch (err) { MTDS.toast("Couldn't copy — select the path manually.", true); }
+    });
+  });
+}
+
+function openLightbox(rawPath, name) {
+  if (!rawPath) return;
+  const ov = document.getElementById("imgModal");
+  const img = document.getElementById("imgModalPic");
+  const fb = document.getElementById("imgModalFallback");
+  const title = document.getElementById("imgModalTitle");
+  const dl = document.getElementById("imgModalDownload");
+  const pathEl = document.getElementById("imgModalPath");
+  title.textContent = name || "Image";
+  pathEl.textContent = rawPath;
+  dl.href = imgServeUrl(rawPath, true);
+  fb.style.display = "none";
+  img.style.display = "block";
+  img.onerror = () => {
+    // Share not reachable from the server: show a helpful fallback instead of
+    // a broken image, with the path + a copy button.
+    img.style.display = "none";
+    fb.style.display = "flex";
+  };
+  img.src = imgServeUrl(rawPath, false);
+  ov.classList.add("show");
+  ov.setAttribute("aria-hidden", "false");
+}
+
+function closeLightbox() {
+  const ov = document.getElementById("imgModal");
+  ov.classList.remove("show");
+  ov.setAttribute("aria-hidden", "true");
+  const img = document.getElementById("imgModalPic");
+  img.removeAttribute("src");
+}
+
+// ---------- Parameter run-chart modal ----------
+let _runChart = null;
+let _runRangeDirty = false;
+let _runCtx = null;  // { parameter, operation, step }
+
+function toLocalInputValue(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) +
+         "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+}
+
+function openParamRunChart(row) {
+  const param = row.PARAMETERNAME;
+  if (!param || typeof row.VALUEMEAN !== "number") { MTDS.toast("Run charts are available only for numeric measurement parameters.", true); return; }
+  _runCtx = {
+    parameter: param,
+    family: row.PRODUCTFAMILYNAME || "",
+    serial: row.SERIALNUMBER || "",
+    parameter_id: row.PARAMETERID || "",
+    operationstep_id: row.OPERATIONSTEPID || "",
+    temperature: row.TEMPERATURE == null ? "" : row.TEMPERATURE,
+    part: row.PARTNUMBER != null ? row.PARTNUMBER : "",
+    operation: row.OPERATIONNAME || "",
+    step: row.OPERATIONSTEPNAME || "",
+  };
+  document.getElementById("runTitle").textContent = "Run chart — " + param;
+  document.getElementById("runSubtitle").textContent = runContextLabel(_runCtx);
+  document.getElementById("run_scope").value = "context";
+  document.getElementById("run_limit").value = "500";
+  document.getElementById("run_from").value = "";
+  document.getElementById("run_to").value = "";
+  _runRangeDirty = false;
+  const ov = document.getElementById("runModal");
+  ov.classList.add("show");
+  ov.setAttribute("aria-hidden", "false");
+  document.getElementById("runStatRow").innerHTML = "";
+  document.getElementById("runSigmaNote").textContent = "";
+  if (_runChart) { _runChart.destroy(); _runChart = null; }
+  runParamChart();
+
+}
+
+function runContextLabel(ctx) {
+  // Human-readable "Part 12345 · OPERATION · STEP" line for the popup.
+  const bits = [];
+  if (ctx.part !== "" && ctx.part != null) bits.push("Part " + ctx.part);
+  if (ctx.operation) bits.push(ctx.operation);
+  if (ctx.step) bits.push(ctx.step);
+  return bits.join("  ·  ");
+}
+
+function closeRunChart() {
+  const ov = document.getElementById("runModal");
+  ov.classList.remove("show");
+  ov.setAttribute("aria-hidden", "true");
+  _runReq++;
+  if (_runAbort) _runAbort.abort();
+  document.getElementById("run_apply").disabled = false;
+  if (_runChart) { _runChart.destroy(); _runChart = null; }
+  showRunLoading(false);
+}
+
+function showRunLoading(on, msg) {
+  const el = document.getElementById("runLoading");
+  if (!el) return;
+  if (msg) document.getElementById("runLoadingMsg").textContent = msg;
+  el.style.display = on ? "flex" : "none";
+}
+
+let _runAbort = null;
+let _runReq = 0;  // guards against out-of-order responses
+async function runParamChart() {
+  if (!_runCtx) return;
+  const fromV = document.getElementById("run_from").value;
+  const toV = document.getElementById("run_to").value;
+  if (_runRangeDirty && (!fromV || !toV || new Date(fromV) > new Date(toV))) { MTDS.toast("Choose valid start and end datetimes.", true); return; }
+  const limit = Number(document.getElementById("run_limit").value);
+  const maximum = Number(document.getElementById("run_limit").max);
+  if (!Number.isInteger(limit) || limit < 1 || (maximum > 0 && limit > maximum)) {
+    MTDS.toast("Enter a whole-number point limit between 1 and " + maximum + ".", true);
+    return;
+  }
+  const q = {
+    parameter: _runCtx.parameter,
+    family: _runCtx.family,
+    serial: document.getElementById("run_scope").value === "serial" ? _runCtx.serial : "",
+    parameter_id: _runCtx.parameter_id,
+    operationstep_id: _runCtx.operationstep_id,
+    temperature: _runCtx.temperature,
+    limit,
+    part: _runCtx.part,
+    operation: _runCtx.operation,
+    step: _runCtx.step,
+  };
+  if (_runRangeDirty) {
+    q.date_from = fromV.replace("T", " ");
+    q.date_to = toV.replace("T", " ");
+  } else {
+    q.latest = "1";
+  }
+  if (_runAbort) _runAbort.abort();
+  _runAbort = new AbortController();
+
+  const myReq = ++_runReq;
+  const meta = document.getElementById("run_meta");
+  meta.textContent = "";
+  // Rolling/loading state while the (potentially slow) query runs.
+  showRunLoading(true, "Querying measurement data...");
+  document.getElementById("run_apply").disabled = true;
+
+  let d;
+  try { d = await MTDS.api("/api/explorer/run-chart?" + MTDS.qs(q), { signal: _runAbort.signal }); }
+  catch (e) {
+    if (myReq === _runReq) { showRunLoading(false); document.getElementById("run_apply").disabled = false; meta.textContent = e.message; MTDS.toast(e.message, true); }
+    return;
+  }
+  if (myReq !== _runReq) return;  // a newer request superseded this one
+  showRunLoading(false);
+  document.getElementById("run_apply").disabled = false;
+
+  if (d.points && d.points.length) {
+    document.getElementById("run_from").value = toLocalInputValue(new Date(d.points[0].t));
+    document.getElementById("run_to").value = toLocalInputValue(new Date(d.points[d.points.length - 1].t));
+  } else {
+    document.getElementById("run_from").value = "";
+    document.getElementById("run_to").value = "";
+  }
+
+  // Refresh the context subtitle from server-provided context if available.
+  if (d.context) {
+    _runCtx.part = d.context.part != null ? d.context.part : _runCtx.part;
+    _runCtx.operation = d.context.operation || _runCtx.operation;
+    _runCtx.step = d.context.step || _runCtx.step;
+    document.getElementById("runSubtitle").textContent = runContextLabel(_runCtx);
+  }
+
+  if (!d.points || !d.points.length) {
+    if (_runChart) { _runChart.destroy(); _runChart = null; }
+    document.getElementById("runStatRow").innerHTML = "";
+    document.getElementById("runSigmaNote").textContent = "";
+    meta.textContent = d.error || (d.search_days ? "No matching points in the last " + d.search_days + " days. Enter Start and End to query an older period." : "No data in this window.");
+    return;
+  }
+  meta.textContent = d.n + " point" + (d.n === 1 ? "" : "s") +
+    (d.capped ? " (capped)" : "") +
+    (d.points[0].units ? " · " + d.points[0].units : "");
+
+  if (d.search_days && d.n < d.requested_limit) {
+    meta.textContent += "; " + d.n + " of " + d.requested_limit + " requested points found in the last " + d.search_days + " days. Edit Start/End for an older period.";
+  }
+
+  const s = d.stats || {};
+  const band = d.six_sigma || {};
+  function sigmaNum(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return MTDS.fmt(null);
+    return value !== 0 && Math.abs(value) < 0.0001
+      ? MTDS.esc(value.toExponential(3)) : MTDS.num(value, 6);
+  }
+  const stats = [
+    ["n", MTDS.num(band.n ?? s.n)], ["Mean (CL)", sigmaNum(band.mean ?? s.mean)],
+    ["Sample sigma", sigmaNum(band.sigma)], ["LCL (-3 sigma)", sigmaNum(band.lcl)],
+    ["UCL (+3 sigma)", sigmaNum(band.ucl)], ["6-sigma width", sigmaNum(band.width_6sigma)],
+    ["Outside +/-3 sigma", MTDS.num(band.outside_count)],
+    ["Min", sigmaNum(s.min)], ["Max", sigmaNum(s.max)],
+  ];
+  if (s.cp != null) stats.push(["Cp", MTDS.num(s.cp)]);
+  if (s.cpk != null) stats.push(["Cpk", MTDS.num(s.cpk)]);
+  document.getElementById("runStatRow").innerHTML = stats
+    .map(([label, value]) => `<div class="stat"><span class="v">${value}</span><span class="l">${label}</span></div>`).join("");
+  document.getElementById("runSigmaNote").textContent = band.n >= 2
+    ? "Mean +/-3 sigma (total width 6 sigma), using sample standard deviation of the displayed points. Limits recalculate with the selection. Triangles mark points outside the band; specification limits, when available, are separate."
+    : "At least two numeric points are needed to estimate sigma and the +/-3-sigma band.";
+
+  const pts = d.points
+    .filter(p => p.t && typeof p.value === "number")
+    .map(p => ({ x: new Date(p.t).getTime(), y: p.value, _p: p }))
+    .sort((a, b) => a.x - b.x);
+
+  const blue = MTDS.blue;
+  const ds = [{
+    label: _runCtx.parameter, data: pts, parsing: false,
+    borderColor: blue.p600, backgroundColor: "rgba(31,78,140,.08)",
+    pointBackgroundColor: pts.map(p => p._p.outside_3sigma || ["FAILED", "FAIL"].includes(String(p._p.result || "").toUpperCase()) ? blue.fail : blue.p500),
+    pointStyle: pts.map(p => p._p.outside_3sigma ? "triangle" : "circle"),
+    pointRadius: pts.map(p => p._p.outside_3sigma ? 6 : (pts.length > 800 ? 1.5 : 3)),
+    tension: 0, fill: false, showLine: true,
+  }];
+  function hline(value, label, color = blue.fail, dash = [6, 4]) {
+    if (!pts.length || typeof value !== "number" || !Number.isFinite(value)) return null;
+    return { label, data: [{ x: pts[0].x, y: value }, { x: pts[pts.length - 1].x, y: value }],
+      parsing: false, borderColor: color, borderWidth: 1.5, borderDash: dash,
+      pointRadius: 0, fill: false };
+  }
+  for (const [value, label, color, dash] of [
+    [band.mean, "Mean (CL)", blue.pass || "#1a8f5a", []],
+    [band.lcl, "LCL (-3 sigma)", blue.warn || "#b5791a", [3, 3]],
+    [band.ucl, "UCL (+3 sigma)", blue.warn || "#b5791a", [3, 3]],
+  ]) { const line = hline(value, label, color, dash); if (line) ds.push(line); }
+  if (d.spec_min != null) { const h = hline(d.spec_min, "Spec min"); if (h) ds.push(h); }
+  if (d.spec_max != null) { const h = hline(d.spec_max, "Spec max"); if (h) ds.push(h); }
+
+  if (_runChart) _runChart.destroy();
+  _runChart = new Chart(document.getElementById("runChart"), {
+    type: "line", data: { datasets: ds },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      animation: pts.length > 1500 ? false : undefined,  // snappier for big sets
+      scales: {
+        x: { type: "time",
+             time: { tooltipFormat: "yyyy-MM-dd HH:mm:ss",
+                     displayFormats: { minute: "MMM d HH:mm", hour: "MMM d HH:mm",
+                                       day: "MMM d", week: "MMM d", month: "yyyy MMM" } },
+             ticks: { maxTicksLimit: 10, autoSkip: true }, title: { display: true, text: "Time" } },
+        y: { title: { display: true, text: _runCtx.parameter } },
+      },
+      plugins: {
+        legend: { display: true },
+        tooltip: { callbacks: {
+          title: (items) => new Date(items[0].parsed.x).toISOString().replace("T", " ").slice(0, 19),
+          label: (c) => c.dataset.label + ": " + sigmaNum(c.parsed.y),
+          afterLabel: (c) => {
+            const p = c.raw && c.raw._p; if (!p) return "";
+            return "Serial: " + (p.serial || "—") + "\nStation: " + (p.station || "—") +
+                   "\nResult: " + (p.result || "—");
+          },
+        } },
+        // Scroll to zoom, drag to pan, Shift+drag to box-zoom (x-axis).
+        zoom: {
+          pan: { enabled: true, mode: "x" },
+          zoom: {
+            wheel: { enabled: true },
+            pinch: { enabled: true },
+            drag: { enabled: true, modifierKey: "shift" },
+            mode: "x",
+          },
+          limits: { x: { minRange: 60 * 1000 } },
+        },
+      },
+    },
+  });
+}
+
+(async function init() {
+  COLS = await MTDS.columns();
+  const q = new URLSearchParams(location.search);
+  if (q.get("serial")) document.getElementById("f_serial").value = q.get("serial");
+
+  document.getElementById("searchBtn").addEventListener("click", () => search(true));
+  document.getElementById("f_serial").addEventListener("keydown", (e) => { if (e.key === "Enter") search(true); });
+  document.getElementById("prevBtn").addEventListener("click", () => { if (page > 1) { page--; search(); } });
+  document.getElementById("nextBtn").addEventListener("click", () => { page++; search(); });
+  document.getElementById("exportCsv").addEventListener("click", () => MTDS.download(MTDS.exportUrl(params(), "csv")));
+  document.getElementById("exportXlsx").addEventListener("click", () => MTDS.download(MTDS.exportUrl(params(), "xlsx")));
+
+  // image lightbox controls
+  document.getElementById("imgModalClose").addEventListener("click", closeLightbox);
+  document.getElementById("imgModal").addEventListener("click", (e) => {
+    if (e.target === document.getElementById("imgModal")) closeLightbox();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" &&
+        document.getElementById("imgModal").classList.contains("show")) closeLightbox();
+  });
+  document.getElementById("imgModalCopy").addEventListener("click", async () => {
+    const p = document.getElementById("imgModalPath").textContent;
+    try { await navigator.clipboard.writeText(p); MTDS.toast("Path copied."); }
+    catch (err) { MTDS.toast("Couldn't copy — select the path manually.", true); }
+  });
+
+  // run-chart modal controls
+  document.getElementById("runClose").addEventListener("click", closeRunChart);
+  document.getElementById("run_apply").addEventListener("click", runParamChart);
+  document.getElementById("run_scope").addEventListener("change", () => { _runRangeDirty = false; runParamChart(); });
+  document.getElementById("run_limit").addEventListener("change", () => { _runRangeDirty = false; runParamChart(); });
+  ["run_from", "run_to"].forEach(id => document.getElementById(id).addEventListener("change", () => { _runRangeDirty = true; }));
+  document.getElementById("run_reset_zoom").addEventListener("click", () => {
+    if (_runChart && _runChart.resetZoom) _runChart.resetZoom();
+  });
+  document.getElementById("runModal").addEventListener("click", (e) => {
+    if (e.target === document.getElementById("runModal")) closeRunChart();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.getElementById("runModal").classList.contains("show")) closeRunChart();
+  });
+
+  // First-load behavior: ONLY auto-search if the user arrived from a drill-
+  // through (query string present) or already has a filter value. A bare visit
+  // to /explorer should show the empty state with the filter bar — opening
+  // with a wide query against the full measurement table is exactly what we
+  // want to avoid.
+  const hasDrillthrough = !!q.get("serial");
+  if (hasDrillthrough) {
+    search(true);
+  } else {
+    // Show a friendly empty state inviting the user to set filters and search.
+    const mount = document.getElementById("runs");
+    if (mount) {
+      mount.innerHTML = `<div class="empty"><svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm0 16H5V5h14v14z"/></svg>
+        <div><b>Enter a serial number and click Search.</b><br>
+        Results aren't fetched until you do — this keeps the first load quick.</div></div>`;
+    }
+  }
+})();
+</script>
+{% endblock %}

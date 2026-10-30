@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}LITEVIEW{% endblock %} | Lumentum LITEVIEW</title>
+  <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/lumentum.ico') }}">
+  <link rel="shortcut icon" href="{{ url_for('static', filename='img/lumentum.ico') }}">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand" aria-label="Lumentum LITEVIEW">
+      <div class="brand-logo">
+        <img src="{{ url_for('static', filename='img/lumentum.png') }}" alt="Lumentum" />
+        <span class="brand-wordmark">LUMENTUM</span>
+      </div>
+      <div class="brand-mark"><span>LITEVIEW</span></div>
+      <div class="brand-sub">Manufacturing Test Data System</div>
+      <div class="brand-tagline">Manufacturing test visibility and analysis</div>
+    </div>
+    <nav class="nav">
+      <a href="{{ url_for('page_dashboard') }}" class="nav-item {{ 'active' if page=='dashboard' }}">
+        <svg viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>
+        <span>Dashboard</span></a>
+      <a href="{{ url_for('page_explorer') }}" class="nav-item {{ 'active' if page=='explorer' }}">
+        <svg viewBox="0 0 24 24"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
+        <span>Test Data Explorer</span></a>
+      <a href="{{ url_for('page_yield') }}" class="nav-item {{ 'active' if page=='yield' }}">
+        <svg viewBox="0 0 24 24"><path d="M3.5 18.5l6-6 4 4L22 6.92 20.59 5.5l-7.09 7.97-4-4L2 17l1.5 1.5z"/></svg>
+        <span>Yield Analysis</span></a>
+      <a href="{{ url_for('page_query') }}" class="nav-item {{ 'active' if page=='query' }}">
+        <svg viewBox="0 0 24 24"><path d="M20 3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM7.5 16L4 12.5l1.4-1.4 2.1 2.1 4.6-4.6L13.5 10 7.5 16z"/></svg>
+        <span>Custom Query</span></a>
+      <a href="{{ url_for('page_genealogy') }}" class="nav-item {{ 'active' if page=='genealogy' }}">
+        <svg viewBox="0 0 24 24"><path d="M17 4a3 3 0 00-2.83 2H9.83A3 3 0 104 8.83v6.34A3 3 0 106.83 18h4.34A3 3 0 1014 16h.17A3 3 0 1017 4z"/></svg>
+        <span>Serial Genealogy</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <center><span id="backendBadge" class="badge badge-ok">read-only</span></center>
+      <span class="foot-note">Author: Aphiwat Wanta</span>
+      <span class="foot-note">Copyright © 2026 Lumentum</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1>{% block heading %}{% endblock %}</h1>
+        <p class="topbar-sub">{% block subheading %}{% endblock %}</p>
+      </div>
+      <div class="topbar-actions">{% block actions %}{% endblock %}</div>
+    </header>
+    <div class="content">
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+</div>
+<div id="toast" class="toast"></div>
+<div id="loadOverlay" class="load-overlay">
+  <div class="load-card">
+    <div class="load-wheel"></div>
+    <div class="load-msg" id="loadMsg">Loading live TDS data…</div>
+    <div class="load-sub" id="loadSub"></div>
+  </div>
+</div>
+<p></p>
+<script src="{{ url_for('static', filename='js/common.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

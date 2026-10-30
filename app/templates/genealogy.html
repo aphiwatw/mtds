@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Genealogy{% endblock %}
+{% block heading %}Serial Genealogy &amp; Traceability{% endblock %}
+{% block subheading %}Every operation a unit went through, in time order, with a one-click full report{% endblock %}
+
+{% block content %}
+<div class="filterbar">
+  <label class="field grow" style="max-width:420px">Serial number
+    <input type="text" id="f_serial" placeholder="e.g. NWF4H409GJ" value="NWF4H409GJ" autocomplete="off"></label>
+  <button class="btn btn-primary" id="goBtn">Trace</button>
+  <span class="spacer" style="flex:1"></span>
+  <button class="btn" id="reportXlsx" disabled><svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>Full report (XLSX)</button>
+  <button class="btn" id="reportJson" disabled>JSON</button>
+</div>
+
+<div id="overview" class="grid grid-4" style="margin-bottom:18px;display:none"></div>
+
+<div class="card">
+  <div class="card-head"><h3>Process route</h3><span class="hint" id="routeHint"></span></div>
+  <div class="card-body"><div id="timeline"><div class="empty">Enter a serial number to trace its route.</div></div></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function cyc(c) { return c == null ? "—" : c.toFixed(1) + " min"; }
+
+function isPassed(result) { return ["PASS", "PASSED", "DONE"].includes(String(result || "").trim().toUpperCase()); }
+function isFailed(result) { return ["FAIL", "FAILED"].includes(String(result || "").trim().toUpperCase()); }
+
+async function trace() {
+  const serial = document.getElementById("f_serial").value.trim();
+  if (!serial) { MTDS.toast("Enter a serial number.", true); return; }
+  let d;
+  try { d = await MTDS.api("/api/genealogy?" + MTDS.qs({ serial })); }
+  catch (e) { MTDS.toast(e.message, true); return; }
+
+  const tl = document.getElementById("timeline");
+  if (!d.route.length) {
+    tl.innerHTML = '<div class="empty">No test history found for <b>' + MTDS.esc(serial) + "</b>.</div>";
+    document.getElementById("overview").style.display = "none";
+    document.getElementById("reportXlsx").disabled = true;
+    document.getElementById("reportJson").disabled = true;
+    return;
+  }
+
+  const passed = d.route.filter(r => isPassed(r.result)).length;
+  const failed = d.route.filter(r => isFailed(r.result)).length;
+  const distinctOps = new Set(d.route.map(r => r.operation)).size;
+  const totalCycle = d.route.reduce((s, r) => s + (r.cycle_min || 0), 0);
+  const ov = document.getElementById("overview");
+  ov.style.display = "grid";
+  ov.innerHTML = `
+    <div class="kpi"><div class="kpi-label">Total operations</div><div class="kpi-value">${d.operations}</div>
+      <div class="kpi-sub">${distinctOps} distinct</div></div>
+    <div class="kpi"><div class="kpi-label">Passed</div><div class="kpi-value" style="color:var(--pass)">${passed}</div></div>
+    <div class="kpi"><div class="kpi-label">Failed</div><div class="kpi-value" style="color:var(--fail)">${failed}</div></div>
+    <div class="kpi"><div class="kpi-label">Total cycle time</div><div class="kpi-value" style="font-size:24px">${(totalCycle/60).toFixed(1)}<small>h</small></div></div>`;
+
+  document.getElementById("routeHint").textContent = serial + " · " + d.operations + " runs";
+  tl.innerHTML = '<div class="timeline">' + d.route.map(r => `
+    <div class="tl-item">
+      <div class="tl-time">${MTDS.dt(r.start)}</div>
+      <div class="tl-node ${isPassed(r.result) ? 'pass' : isFailed(r.result) ? 'fail' : ''}">
+        <div class="tl-op">${MTDS.esc(r.operation)} ${MTDS.resultBadge(r.result)}</div>
+        <div class="tl-meta">Station ${MTDS.fmt(r.station)} &middot; Operator ${MTDS.fmt(r.operator)} &middot; Cycle ${cyc(r.cycle_min)} &middot; Temperature ${MTDS.fmt((r.temperatures || []).join(", "))}</div>
+        ${(r.steps || []).length ? '<details style="margin-top:8px"><summary style="cursor:pointer">Test step details (' + r.steps.length + ')</summary><div style="padding:8px 0">' + r.steps.map(step => '<div style="padding:4px 0"><b>' + MTDS.fmt(step.step) + '</b> &middot; Temperature ' + MTDS.fmt(step.temperature) + ' &middot; ' + MTDS.resultBadge(step.result) + '</div>').join("") + '</div></details>' : ""}
+
+      </div>
+    </div>`).join("") + "</div>";
+
+  document.getElementById("reportXlsx").disabled = false;
+  document.getElementById("reportJson").disabled = false;
+  document.getElementById("reportXlsx").onclick = () => MTDS.download("/api/genealogy/report?" + MTDS.qs({ serial, format: "xlsx" }));
+  document.getElementById("reportJson").onclick = () => MTDS.download("/api/genealogy/report?" + MTDS.qs({ serial, format: "json" }));
+}
+
+document.getElementById("goBtn").addEventListener("click", trace);
+document.getElementById("f_serial").addEventListener("keydown", (e) => { if (e.key === "Enter") trace(); });
+trace();
+</script>
+{% endblock %}

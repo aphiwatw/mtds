@@ -1,0 +1,46 @@
+const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const html = fs.readFileSync('app/templates/explorer.html', 'utf8');
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+for (const script of scripts) new vm.Script(script);
+for (const file of ['app/static/js/common.js', 'app/static/js/explorer-assets.js']) new vm.Script(fs.readFileSync(file, 'utf8'));
+const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
+for (const ref of html.matchAll(/getElementById\("([^"]+)"\)/g)) assert(ids.has(ref[1]), 'Missing element ' + ref[1]);
+assert(!html.includes('run_5d'));
+assert(html.includes('meta.columns.filter(column => !["STATUS", "CONDITIONS"].includes(column))'));
+const elements = new Map(), calls = [];
+const element = id => { if (!elements.has(id)) elements.set(id, { value: '', max:'5000', innerHTML: '', textContent: '', style: {}, disabled: false, events:{},addEventListener(type,handler){this.events[type]=handler;}, setAttribute(){}, classList: {add(){},remove(){},contains(){return false;}}, querySelector(){return element(id+'child');} }); return elements.get(id); };
+const charts=[];
+class Chart { constructor(canvas,config){charts.push(config);} destroy(){} }
+const points=[{t:'2026-10-27T08:30:15',value:973.6},{t:'2026-10-29T17:45:30',value:974.1,outside_3sigma:true,sigma_z:4}];
+const ctx = { console, Date, URLSearchParams, AbortController, Chart, location: {search:''}, window: {Chart}, document: {addEventListener(){},getElementById:element,querySelectorAll(){return [];}}, MTDS: {columns:async()=>({}),qs:p=>new URLSearchParams(p).toString(),api:async url=>{calls.push(url);return {points,n:2,stats:{n:2},six_sigma:{n:2,mean:973.7,sigma:0.1,lcl:973.4,ucl:974,width_6sigma:0.6,outside_count:1}};},esc:String,fmt:String,toast(){},num:String,blue:{p600:'#123',p500:'#123',fail:'#f00'}} };
+vm.createContext(ctx);
+for (const script of scripts) vm.runInContext(script, ctx);
+(async()=>{
+ await new Promise(resolve=>setImmediate(resolve));
+ element('f_serial').value='S32-2GVT91';
+ assert.equal(vm.runInContext('params().serial',ctx),'S32-2GVT91');
+ vm.runInContext("openParamRunChart({PARAMETERNAME:'G Wavelength',VALUEMEAN:973.6,PRODUCTFAMILYNAME:'S32',SERIALNUMBER:'S32-2GVT91',PARAMETERID:215382,OPERATIONSTEPID:32384,TEMPERATURE:'25',PARTNUMBER:'22155421',OPERATIONNAME:'SpectraTest',OPERATIONSTEPNAME:'SpectraTest_DFB'})",ctx);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls.length,1,'Opening modal must load automatically');
+ assert.equal(element('run_scope').value,'context');
+ assert.equal(element('run_limit').value,'500');
+ const first=new URLSearchParams(calls[0].split('?')[1]);
+ assert.equal(first.get('latest'),'1'); assert.equal(first.get('serial'),''); assert.equal(first.get('limit'),'500');
+ assert.equal(element('run_from').value,points[0].t); assert.equal(element('run_to').value,points[1].t);
+ const datasets=charts.at(-1).data.datasets;
+ assert(datasets.some(dataset=>dataset.label==='Mean (CL)'));
+ assert(datasets.some(dataset=>dataset.label==='LCL (-3 sigma)'));
+ assert(datasets.some(dataset=>dataset.label==='UCL (+3 sigma)'));
+ assert.equal(datasets[0].pointStyle[1],'triangle');
+ assert(element('runStatRow').innerHTML.includes('6-sigma width'));
+ assert(element('runSigmaNote').textContent.includes('sample standard deviation'));
+
+ element('run_limit').value='147'; await element('run_limit').events.change();
+ const custom=new URLSearchParams(calls.at(-1).split('?')[1]);
+ assert.equal(custom.get('limit'),'147'); assert.equal(custom.get('latest'),'1');
+ element('run_from').value='2026-10-26T00:00:00'; element('run_from').events.change();
+ await vm.runInContext('runParamChart()',ctx);
+ const ranged=new URLSearchParams(calls.at(-1).split('?')[1]);
+ assert.equal(ranged.get('date_from'),'2026-10-26 00:00:00'); assert(!ranged.has('latest'));
+ console.log('Automatic latest-500, default context scope, custom point limit, actual time extents, edited range and removed Measurement columns passed.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

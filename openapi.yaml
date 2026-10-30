@@ -1,0 +1,292 @@
+openapi: 3.0.3
+info:
+  title: Lumentum LITEVIEW API
+  version: "1.0.0"
+  description: >
+    Read-only JSON API over a 3-level manufacturing test-data hierarchy
+    (testheader → testheaderstep → {measurement, string, image} parameters).
+
+    Safety guarantees:
+      * Every endpoint is read-only. No path can emit INSERT/UPDATE/DELETE/DDL.
+      * List queries are built from a validated, backend-neutral QuerySpec;
+        user input only ever appears as bound parameter *values*.
+      * The custom-query endpoint runs all SQL through a SELECT-only validator
+        (rejects DML/DDL, statement stacking, and comment injection) and then
+        applies a server-side row cap.
+      * All result sets are bounded by a configurable row cap (MAX_ROW_CAP).
+servers:
+  - url: /
+tags:
+  - name: meta
+  - name: data
+  - name: analytics
+  - name: query
+  - name: export
+
+paths:
+  /api/health:
+    get:
+      tags: [meta]
+      summary: Backend health and fixture row counts.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  backend: { type: string, enum: [fixture, oracle] }
+                  ok: { type: boolean }
+                  rows:
+                    type: object
+                    additionalProperties: { type: integer }
+
+  /api/lookups:
+    get:
+      tags: [meta]
+      summary: Cached distinct lists for filter dropdowns.
+      responses:
+        "200":
+          description: Lookup lists
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  families: { type: array, items: { type: string } }
+                  parts: { type: array, items: { type: integer } }
+                  operations: { type: array, items: { type: string } }
+                  stations: { type: array, items: { type: string } }
+                  operators: { type: array, items: { type: string } }
+                  parameters: { type: array, items: { type: string } }
+                  route: { type: array, items: { type: string } }
+
+  /api/meta/columns:
+    get:
+      tags: [meta]
+      summary: Canonical column lists and per-column type hints for each view.
+      responses:
+        "200":
+          description: Column metadata keyed by logical table.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  $ref: "#/components/schemas/TableMeta"
+
+  /api/data:
+    get:
+      tags: [data]
+      summary: Paginated, filtered, sorted list query against one view.
+      parameters:
+        - { name: table, in: query, required: true, schema: { type: string, enum: [testheader, testheaderstep, measurement, stringparameter, imagedata] } }
+        - { name: serial, in: query, schema: { type: string }, description: Exact SERIALNUMBER match. }
+        - { name: serial_like, in: query, schema: { type: string }, description: Case-insensitive SERIALNUMBER contains. }
+        - { name: family, in: query, schema: { type: string } }
+        - { name: part, in: query, schema: { type: integer } }
+        - { name: operation, in: query, schema: { type: string } }
+        - { name: station, in: query, schema: { type: string } }
+        - { name: operator, in: query, schema: { type: string } }
+        - { name: result, in: query, schema: { type: string, enum: [Passed, Failed] } }
+        - { name: testheader_id, in: query, schema: { type: integer } }
+        - { name: testheaderstep_id, in: query, schema: { type: integer } }
+        - { name: parameter, in: query, schema: { type: string } }
+        - { name: filter_col, in: query, schema: { type: array, items: { type: string } }, description: Generic column filters (paired by index with filter_op/filter_val). }
+        - { name: filter_op, in: query, schema: { type: array, items: { type: string, enum: [eq, ne, gte, lte, gt, lt, like, in] } } }
+        - { name: filter_val, in: query, schema: { type: array, items: { type: string } } }
+        - { name: date_column, in: query, schema: { type: string }, description: Defaults to STARTTIME. }
+        - { name: date_from, in: query, schema: { type: string, format: date-time } }
+        - { name: date_to, in: query, schema: { type: string, format: date-time } }
+        - { name: sort_by, in: query, schema: { type: string } }
+        - { name: sort_dir, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, default: 50 } }
+        - { name: columns, in: query, schema: { type: array, items: { type: string } }, description: Subset of canonical columns to return. }
+      responses:
+        "200":
+          description: Page of rows.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataPage" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/export:
+    get:
+      tags: [export]
+      summary: Export the current filtered query as CSV or XLSX (row-capped).
+      parameters:
+        - { name: table, in: query, required: true, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [csv, xlsx], default: csv } }
+      responses:
+        "200":
+          description: File stream.
+          content:
+            text/csv: { schema: { type: string, format: binary } }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+
+  /api/dashboard:
+    get:
+      tags: [analytics]
+      summary: Dashboard KPIs, yield-by-operation, daily series, failure tops.
+      parameters:
+        - { name: family, in: query, schema: { type: string } }
+        - { name: part, in: query, schema: { type: integer } }
+        - { name: operation, in: query, schema: { type: string } }
+        - { name: station, in: query, schema: { type: string } }
+        - { name: operator, in: query, schema: { type: string } }
+        - { name: date_from, in: query, schema: { type: string, format: date-time } }
+        - { name: date_to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Dashboard payload.
+          content: { application/json: { schema: { type: object } } }
+
+  /api/yield/matrix:
+    get:
+      tags: [analytics]
+      summary: Pass-% matrix, rows = operation, columns = day or station.
+      parameters:
+        - { name: group, in: query, schema: { type: string, enum: [day, station], default: day } }
+      responses: { "200": { description: Matrix, content: { application/json: { schema: { type: object } } } } }
+
+  /api/yield/pareto:
+    get:
+      tags: [analytics]
+      summary: Failure pareto by operation, station, or operator.
+      parameters:
+        - { name: by, in: query, schema: { type: string, enum: [operation, station, operator], default: operation } }
+      responses: { "200": { description: Pareto, content: { application/json: { schema: { type: object } } } } }
+
+  /api/yield/parameter:
+    get:
+      tags: [analytics]
+      summary: Within-spec % for a parameter (honors COMPOPERATOR & spec limits).
+      parameters:
+        - { name: parameter, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Parameter yield, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/genealogy:
+    get:
+      tags: [analytics]
+      summary: Time-ordered process route for one serial.
+      parameters:
+        - { name: serial, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Route, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/genealogy/report:
+    get:
+      tags: [export]
+      summary: Full 3-level report for one serial (multi-sheet XLSX or JSON).
+      parameters:
+        - { name: serial, in: query, required: true, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [xlsx, json], default: xlsx } }
+      responses:
+        "200":
+          description: Report.
+          content:
+            application/json: { schema: { type: object } }
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+
+  /api/query/validate:
+    post:
+      tags: [query]
+      summary: Validate that a statement is a single read-only SELECT.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { sql: { type: string } }
+      responses:
+        "200":
+          description: Valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  normalized: { type: string }
+        "400":
+          description: Invalid SELECT.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { valid: { type: boolean }, error: { type: string } }
+
+  /api/query/run:
+    post:
+      tags: [query]
+      summary: Run a validated SELECT (bound + row-capped) and return rows.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sql: { type: string }
+                binds:
+                  type: object
+                  additionalProperties: true
+                  description: Bind values (e.g. {"sn":"NWF4H409GJ"}).
+      responses:
+        "200":
+          description: Result set.
+          content: { application/json: { schema: { $ref: "#/components/schemas/DataPage" } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/query/canonical:
+    get:
+      tags: [query]
+      summary: The five canonical SELECT templates (verbatim column lists).
+      responses:
+        "200":
+          description: Templates keyed by table.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: object
+                  properties: { label: { type: string }, sql: { type: string } }
+
+components:
+  responses:
+    BadRequest:
+      description: Validation or filter error.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties: { error: { type: string } }
+  schemas:
+    TableMeta:
+      type: object
+      properties:
+        view: { type: string }
+        pk: { type: string }
+        columns: { type: array, items: { type: string } }
+        numeric: { type: array, items: { type: string } }
+        datetime: { type: array, items: { type: string } }
+        opaque: { type: array, items: { type: string } }
+    DataPage:
+      type: object
+      properties:
+        rows: { type: array, items: { type: object } }
+        columns: { type: array, items: { type: string } }
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+        row_cap: { type: integer }
+        capped: { type: boolean }

@@ -1,0 +1,17 @@
+# MTDS — Manufacturing Test Data Service
+# Core web framework
+Flask>=3.0,<4.0
+
+# Loads the .env file (config via environment variables)
+python-dotenv>=1.0,<2.0
+
+# Excel export / multi-sheet reports
+openpyxl>=3.1,<4.0
+
+# Oracle driver — only required when MTDS_DATA_BACKEND=oracle.
+# The fixture backend (default) needs nothing beyond Flask + openpyxl + dotenv.
+oracledb>=2.0,<3.0
+
+# Production WSGI server (optional; `flask run` is fine for dev/demo)
+gunicorn>=21.0; platform_system != "Windows"
+waitress>=3.0; platform_system == "Windows"
