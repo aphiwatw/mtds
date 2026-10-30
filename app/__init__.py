@@ -325,13 +325,34 @@ def create_app(config_object: type = Config) -> Flask:
         )
         spec.validate(cfg.MAX_PAGE_SIZE)
         limit = min(500, cfg.MAX_ROW_CAP)
-        rows = backend.query_all(spec, limit)
+        rows = backend.latest_serials(spec, limit)
         for row in rows:
             row["CYCLETIME"] = cycle_time_minutes(row.get("STARTTIME"), row.pop("ENDTIME", None), precision=6)
         return jsonify(rows=rows,
                        columns=["SERIALNUMBER", "OPERATIONNAME", "STARTTIME", "CYCLETIME", "RESULT"],
                        numeric=["CYCLETIME"], datetime=["STARTTIME"],
                        cycle_time_units="minutes", limit=limit)
+
+    @app.get("/api/yield/raw.csv")
+    @require_auth
+    def api_yield_raw():
+        f = analytics_filters()
+        if not f["date_from"] or not f["date_to"]:
+            raise FilterError("Choose FROM and TO datetimes for the raw-data export.")
+        from .queries.spec import parse_dt
+        start, end = parse_dt(f["date_from"]), parse_dt(f["date_to"])
+        if not start or not end or start > end:
+            raise FilterError("Choose a valid datetime period.")
+        spec = QuerySpec(table_key="testheader", date_column="STARTTIME", date_from=f["date_from"], date_to=f["date_to"],
+                         filters=[Filter("PRODUCTFAMILYNAME", "eq", f["family"])] if f["family"] else [],
+                         sort_by="STARTTIME", sort_dir="desc")
+        spec.validate(cfg.MAX_PAGE_SIZE)
+        fetched = backend.query_all(spec, cfg.MAX_ROW_CAP + 1)
+        capped = len(fetched) > cfg.MAX_ROW_CAP
+        rows = fetched[:cfg.MAX_ROW_CAP]
+        return Response(to_csv(rows, TABLES["testheader"]["columns"]), mimetype="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="yield_test_runs_up_to_{cfg.MAX_ROW_CAP}.csv"',
+                                 "X-Result-Capped": str(capped).lower(), "X-Row-Limit": str(cfg.MAX_ROW_CAP)})
 
     @app.route("/api/yield/matrix")
     @require_auth

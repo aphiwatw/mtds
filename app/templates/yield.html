@@ -19,10 +19,14 @@
   <label class="field" id="customToField" style="display:none">Datetime TO
     <input type="datetime-local" step="1" id="f_to"></label>
   <button class="btn btn-primary" id="applyBtn">Apply</button>
+  <button class="btn" id="yieldRawCsv" disabled>Export raw runs CSV</button>
 </div>
+
+<div class="hint" id="yieldExportNote" style="margin-bottom:12px">Raw run exports include up to {{ config.MAX_ROW_CAP }} matching rows, newest first. Narrow the period for a complete export.</div>
 
 <div class="card" style="margin-bottom:16px">
   <div class="card-head">
+    <button class="btn" id="matrixCsv" disabled>CSV</button>
     <h3>Yield matrix — pass % by operation</h3>
     <div style="display:flex;gap:6px">
       <div class="chips" id="groupChips">
@@ -36,7 +40,7 @@
 
 <div class="grid grid-2" style="margin-bottom:16px">
   <div class="card">
-    <div class="card-head"><h3>Failure pareto</h3>
+    <div class="card-head"><h3>Failure pareto</h3><button class="btn" id="paretoCsv" disabled>CSV</button>
       <div class="chips" id="paretoChips">
         <span class="chip active" data-by="operation">Operation</span>
         <span class="chip" data-by="station">Station</span>
@@ -45,7 +49,7 @@
     <div class="card-body"><canvas id="pareto" height="190"></canvas></div>
   </div>
   <div class="card">
-    <div class="card-head"><h3>First-pass vs final yield</h3>
+    <div class="card-head"><h3>First-pass vs final yield</h3><button class="btn" id="fpyCsv" disabled>CSV</button>
       <button class="btn btn-ghost" data-png="fpy">PNG</button></div>
     <div class="card-body"><canvas id="fpy" height="190"></canvas></div>
   </div>
@@ -54,103 +58,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
-let charts = {};
-let group = "day", paretoBy = "operation";
-
-const durationFilter = MTDS.durationFilters(loadAll);
-function filters() {
-  const period = durationFilter.read();
-  return period && Object.assign({ family: val("f_family") }, period);
-}
-function val(id) { return document.getElementById(id).value; }
-function mkChart(id, type, data, options) {
-  if (charts[id]) charts[id].destroy();
-  charts[id] = new Chart(document.getElementById(id), {
-    type, data, options: Object.assign({ responsive: true, maintainAspectRatio: false }, options || {}),
-  });
-}
-
-async function loadMatrix() {
-  const base = filters();
-  if (!base) return;
-  const f = Object.assign(base, { group });
-  let d;
-  try { d = await MTDS.api("/api/yield/matrix?" + MTDS.qs(f)); }
-  catch (e) { MTDS.toast(e.message, true); return; }
-  const host = document.getElementById("heat");
-  if (!d.matrix.length) { host.innerHTML = '<div class="empty">No data for these filters.</div>'; return; }
-  let html = '<table class="heat"><thead><tr><th class="op">Operation</th>';
-  d.columns.forEach(c => html += "<th>" + MTDS.esc(group === "day" ? c.slice(5) : c) + "</th>");
-  html += "</tr></thead><tbody>";
-  d.matrix.forEach(row => {
-    html += '<tr><th class="op">' + MTDS.esc(row.operation) + "</th>";
-    row.cells.forEach(cell => {
-      if (cell.total === 0) html += '<td class="empty">·</td>';
-      else html += '<td style="background:' + MTDS.heatColor(cell.pass_rate) + '" title="' +
-        cell.passed + "/" + cell.total + '">' + cell.pass_rate + "</td>";
-    });
-    html += "</tr>";
-  });
-  html += "</tbody></table>";
-  host.innerHTML = html;
-}
-
-async function loadPareto() {
-  const base = filters();
-  if (!base) return;
-  const f = Object.assign(base, { by: paretoBy });
-  let d;
-  try { d = await MTDS.api("/api/yield/pareto?" + MTDS.qs(f)); }
-  catch (e) { MTDS.toast(e.message, true); return; }
-  const items = d.items.slice(0, 12);
-  mkChart("pareto", "bar", {
-    labels: items.map(i => i.key),
-    datasets: [
-      { type: "bar", label: "Failures", data: items.map(i => i.failures), backgroundColor: MTDS.blue.fail, borderRadius: 3, yAxisID: "y", order: 2 },
-      { type: "line", label: "Cumulative %", data: items.map(i => i.cumulative_pct), borderColor: MTDS.blue.p700, backgroundColor: MTDS.blue.p700, yAxisID: "y1", tension: .2, pointRadius: 2, order: 1 },
-    ],
-  }, {
-    scales: { y: { position: "left" }, y1: { position: "right", min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { callback: v => v + "%" } } },
-  });
-}
-
-async function loadFPY() {
-  const f = filters();
-  if (!f) return;
-  let d;
-  try { d = await MTDS.api("/api/dashboard?" + MTDS.qs(f)); }
-  catch (e) { return; }
-  const rows = d.first_pass_yield_by_op;
-  mkChart("fpy", "bar", {
-    labels: rows.map(r => r.operation),
-    datasets: [
-      { label: "First-pass %", data: rows.map(r => r.first_pass), backgroundColor: MTDS.blue.p300, borderRadius: 3 },
-      { label: "Final %", data: rows.map(r => r.final_yield), backgroundColor: MTDS.blue.p600, borderRadius: 3 },
-    ],
-  }, { indexAxis: "y", scales: { x: { min: 0, max: 100, ticks: { callback: v => v + "%" } } } });
-}
-
-function bindChips(containerId, attr, setter) {
-  document.querySelectorAll("#" + containerId + " .chip").forEach(ch => {
-    ch.addEventListener("click", () => {
-      document.querySelectorAll("#" + containerId + " .chip").forEach(x => x.classList.remove("active"));
-      ch.classList.add("active");
-      setter(ch.dataset[attr]);
-    });
-  });
-}
-
-(async function init() {
-  const lk = { families: {{ config.PRODUCT_FAMILIES | tojson }} };
-  MTDS.fillSelect(document.getElementById("f_family"), lk.families, "All configured families");
-  bindChips("groupChips", "group", (g) => { group = g; loadMatrix(); });
-  bindChips("paretoChips", "by", (b) => { paretoBy = b; loadPareto(); });
-  document.getElementById("applyBtn").addEventListener("click", loadAll);
-  document.querySelectorAll("[data-png]").forEach(b => b.addEventListener("click", () => MTDS.exportChartPNG(charts[b.dataset.png], b.dataset.png)));
-  document.getElementById("heat").textContent = "Choose a product family and period, then click Apply or a duration button.";
-})();
-
-function loadAll() { if (!filters()) return; loadMatrix(); loadPareto(); loadFPY(); }
-</script>
+<script id="yield-config" type="application/json">{{ {"families": config.PRODUCT_FAMILIES, "row_cap": config.MAX_ROW_CAP}|tojson }}</script>
+<script src="{{ url_for('static', filename='js/yield.js') }}"></script>
 {% endblock %}

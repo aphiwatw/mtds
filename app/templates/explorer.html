@@ -73,6 +73,8 @@
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
         <span class="hint">Scroll to zoom · drag to pan · Shift+drag to box-zoom</span>
         <button class="btn btn-ghost" id="run_reset_zoom">Reset zoom</button>
+        <button class="btn" id="run_export_csv" disabled>Export raw CSV</button>
+        <button class="btn" id="run_export_png" disabled>Export PNG</button>
       </div>
       <div id="runStatRow" class="stat-row" style="margin-bottom:10px"></div>
       <div id="runSigmaNote" class="hint" style="margin-bottom:10px"></div>
@@ -403,6 +405,7 @@ function closeLightbox() {
 }
 
 // ---------- Parameter run-chart modal ----------
+let _runExport = null;
 let _runChart = null;
 let _runRangeDirty = false;
 let _runCtx = null;  // { parameter, operation, step }
@@ -505,6 +508,9 @@ async function runParamChart() {
   if (_runAbort) _runAbort.abort();
   _runAbort = new AbortController();
 
+  _runExport = null;
+  document.getElementById("run_export_csv").disabled = true;
+  document.getElementById("run_export_png").disabled = true;
   const myReq = ++_runReq;
   const meta = document.getElementById("run_meta");
   meta.textContent = "";
@@ -552,6 +558,9 @@ async function runParamChart() {
   if (d.search_days && d.n < d.requested_limit) {
     meta.textContent += "; " + d.n + " of " + d.requested_limit + " requested points found in the last " + d.search_days + " days. Edit Start/End for an older period.";
   }
+
+  if (d.partial && d.warning) meta.textContent += " Partial result: " + d.warning;
+  if (d.cache_hit) meta.textContent += " (reused response, " + (d.cache_age_seconds || 0) + " seconds old)";
 
   const s = d.stats || {};
   const band = d.six_sigma || {};
@@ -642,6 +651,10 @@ async function runParamChart() {
       },
     },
   });
+  _runExport = { data: d, context: Object.assign({}, _runCtx) };
+  document.getElementById("run_export_csv").disabled = false;
+  document.getElementById("run_export_png").disabled = false;
+
 }
 
 (async function init() {
@@ -672,6 +685,22 @@ async function runParamChart() {
   });
 
   // run-chart modal controls
+  document.getElementById("run_export_png").addEventListener("click", () => {
+    if (_runChart) MTDS.exportChartPNG(_runChart, "liteview_runchart");
+  });
+  document.getElementById("run_export_csv").addEventListener("click", () => {
+    if (!_runExport) return;
+    const { data, context } = _runExport, band = data.six_sigma || {};
+    const rows = data.points.map(point => ({
+      PARAMETERNAME: context.parameter, PRODUCTFAMILYNAME: context.family, PARTNUMBER: context.part,
+      OPERATIONNAME: context.operation, OPERATIONSTEPNAME: context.step, TEMPERATURE: context.temperature,
+      STARTTIME: point.t, SERIALNUMBER: point.serial, VALUEMEAN: point.value, UNITS: point.units,
+      RESULT: point.result, TESTSTATION: point.station, OPERATORID: point.operator,
+      MEAN: band.mean, SIGMA: band.sigma, LCL: band.lcl, UCL: band.ucl,
+      Z_SCORE: point.sigma_z, OUTSIDE_3SIGMA: point.outside_3sigma, PARTIAL_RESULT: Boolean(data.partial),
+    }));
+    if (rows.length) MTDS.downloadRowsCsv(rows, Object.keys(rows[0]), "liteview_runchart_points.csv");
+  });
   document.getElementById("runClose").addEventListener("click", closeRunChart);
   document.getElementById("run_apply").addEventListener("click", runParamChart);
   document.getElementById("run_scope").addEventListener("change", () => { _runRangeDirty = false; runParamChart(); });

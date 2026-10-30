@@ -445,3 +445,31 @@ serial-only queries remain readable. Custom SQL's WHERE clauses define its
 scope. `MTDS_CUSTOM_QUERY_TIMEOUT_SECS` sets the maximum timeout (default 30s).
 Fixture mode explicitly rejects joins, aggregates and multiple filters rather
 than returning misleading results; Oracle supports full read-only SQL.
+
+
+### Latest serial status, chart exports and array cross-plots
+
+The Dashboard table shows up to 500 **distinct serials**, using the newest run
+inside the selected family and period. Ties use TESTHEADERID descending.
+Deduplication happens before applying the 500-serial limit; older repeats do
+not crowd other serials out of the table.
+
+Run charts share identical in-flight queries and cache complete responses for
+`MTDS_RUN_CHART_CACHE_SECS` (30 seconds by default). Both latest and explicit
+production-context requests use bounded batches; measurement lookups use
+already-scoped header IDs and parameter/step IDs to avoid redundant joins.
+When a later batch times out, points already fetched are shown with a clear
+partial-result notice. Partial results and errors are not cached. Raw CSV and
+PNG exports use the loaded chart without repeating the database query; CSV
+includes unrounded values, context and the displayed sigma statistics.
+
+Under a step's Array charts tab, choose an X array and Y array, or use sample
+index for X. Numeric pairs are matched by sample position. Unequal lengths and
+missing values are explicitly reported; paired CSV retains all raw positions,
+including blank unmatched values. PNG export captures the displayed chart.
+
+Yield Analysis exports each chart's loaded data as CSV, plus the underlying
+test runs for the applied family and period. The raw-run CSV retains repeated
+tests and is limited to `MTDS_MAX_ROW_CAP` newest rows. Its response reports
+`X-Result-Capped`, and the page shows when narrowing the period is needed for
+a complete export. Summary CSV exports use the exact loaded chart snapshot.

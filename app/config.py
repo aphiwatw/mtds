@@ -165,6 +165,7 @@ class Config:
     ORACLE_WARMUP_ON_START = _bool("MTDS_ORACLE_WARMUP_ON_START", True)
 
     # Explorer: bounded requests, explicit run-chart controls.
+    RUN_CHART_CACHE_SECS = int(os.environ.get("MTDS_RUN_CHART_CACHE_SECS", "30"))
     EXPLORER_RUN_MAX_DAYS = int(os.environ.get("MTDS_EXPLORER_RUN_MAX_DAYS", "31"))
     EXPLORER_RUN_TIMEOUT_SECS = int(os.environ.get("MTDS_EXPLORER_RUN_TIMEOUT_SECS", "15"))
     ARRAY_CHART_MAX_POINTS = int(os.environ.get("MTDS_ARRAY_CHART_MAX_POINTS", "5000"))

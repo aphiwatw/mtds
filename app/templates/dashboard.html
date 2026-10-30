@@ -56,10 +56,10 @@
   <div class="card-body"><div id="cycleTiles" class="grid grid-4"></div></div>
 </div>
 <div class="card" style="margin-top:16px">
-  <div class="card-head"><h3>Latest 500 test runs</h3>
+  <div class="card-head"><h3>Latest status ? up to 500 unique serials</h3>
     <span class="hint" id="latestMeta">Newest first by start time</span></div>
   <div class="card-body">
-    <div class="hint" style="margin-bottom:10px">Testheader rows for the selected product family and period. CYCLETIME = ENDTIME - STARTTIME; seconds below 1 minute, otherwise minutes. Click a serial number to explore its tests.</div>
+    <div class="hint" style="margin-bottom:10px">One row per serial: its latest matching run in the selected product family and period. CYCLETIME = ENDTIME - STARTTIME; seconds below 1 minute, otherwise minutes. Click a serial number to explore its tests.</div>
     <div id="latestRuns" style="max-height:480px;overflow:auto" aria-live="polite"></div>
   </div>
 </div>
@@ -99,7 +99,7 @@ async function loadLatest(f) {
       },
     });
     document.getElementById("latestMeta").textContent =
-      "Showing " + data.rows.length + " of up to " + data.limit + " rows; newest first";
+      "Showing " + data.rows.length + " of up to " + data.limit + " unique serials; latest matching status, newest first";
   } catch (error) {
     if (request !== latestRequest) return;
     mount.textContent = "Could not load latest test runs: " + error.message;

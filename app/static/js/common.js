@@ -339,6 +339,15 @@
     return "/api/export?" + MTDS.qs(p);
   };
   MTDS.download = function (url) { window.location.href = url; };
+  MTDS.downloadRowsCsv = function (rows, columns, filename) {
+    const escape = value => value === null || value === undefined ? "" : '"' + String(value).replace(/"/g, '""') + '"';
+    const text = "\ufeff" + [columns.map(escape).join(","), ...rows.map(row => columns.map(column => escape(row[column])).join(","))].join("\r\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a"); link.href = url; link.download = filename;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
 
   // ---- chart helpers -------------------------------------------------------
   MTDS.blue = {

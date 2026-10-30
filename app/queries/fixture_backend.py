@@ -148,6 +148,20 @@ class FixtureBackend:
         cols = spec.columns or TABLES[spec.table_key]["columns"]
         return [{c: r.get(c) for c in cols} for r in matched]
 
+    def latest_serials(self, spec, limit):
+        """Latest matching run per serial, deduplicated before the row limit."""
+        rows = self.query_all(spec, len(self._data["testheader"]))
+        seen, latest = set(), []
+        for row in rows:
+            serial = row.get("SERIALNUMBER")
+            if serial in (None, "") or serial in seen:
+                continue
+            seen.add(serial)
+            latest.append(row)
+            if len(latest) >= limit:
+                break
+        return latest
+
     # -- lookups (cached lists) -------------------------------------------
     def lookups(self) -> dict:
         th = self._data["testheader"]

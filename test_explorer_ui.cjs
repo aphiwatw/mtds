@@ -7,12 +7,12 @@ const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1])
 for (const ref of html.matchAll(/getElementById\("([^"]+)"\)/g)) assert(ids.has(ref[1]), 'Missing element ' + ref[1]);
 assert(!html.includes('run_5d'));
 assert(html.includes('meta.columns.filter(column => !["STATUS", "CONDITIONS"].includes(column))'));
-const elements = new Map(), calls = [];
+const elements = new Map(), calls = [], csvExports = [], images = [];
 const element = id => { if (!elements.has(id)) elements.set(id, { value: '', max:'5000', innerHTML: '', textContent: '', style: {}, disabled: false, events:{},addEventListener(type,handler){this.events[type]=handler;}, setAttribute(){}, classList: {add(){},remove(){},contains(){return false;}}, querySelector(){return element(id+'child');} }); return elements.get(id); };
 const charts=[];
 class Chart { constructor(canvas,config){charts.push(config);} destroy(){} }
 const points=[{t:'2026-10-27T08:30:15',value:973.6},{t:'2026-10-29T17:45:30',value:974.1,outside_3sigma:true,sigma_z:4}];
-const ctx = { console, Date, URLSearchParams, AbortController, Chart, location: {search:''}, window: {Chart}, document: {addEventListener(){},getElementById:element,querySelectorAll(){return [];}}, MTDS: {columns:async()=>({}),qs:p=>new URLSearchParams(p).toString(),api:async url=>{calls.push(url);return {points,n:2,stats:{n:2},six_sigma:{n:2,mean:973.7,sigma:0.1,lcl:973.4,ucl:974,width_6sigma:0.6,outside_count:1}};},esc:String,fmt:String,toast(){},num:String,blue:{p600:'#123',p500:'#123',fail:'#f00'}} };
+const ctx = { console, Date, URLSearchParams, AbortController, Chart, location: {search:''}, window: {Chart}, document: {addEventListener(){},getElementById:element,querySelectorAll(){return [];}}, MTDS: {columns:async()=>({}),qs:p=>new URLSearchParams(p).toString(),api:async url=>{calls.push(url);return {points,n:2,stats:{n:2},six_sigma:{n:2,mean:973.7,sigma:0.1,lcl:973.4,ucl:974,width_6sigma:0.6,outside_count:1}};},esc:String,fmt:String,toast(){},downloadRowsCsv:(rows,columns,filename)=>csvExports.push({rows,columns,filename}),exportChartPNG:(chart,name)=>images.push({chart,name}),num:String,blue:{p600:'#123',p500:'#123',fail:'#f00'}} };
 vm.createContext(ctx);
 for (const script of scripts) vm.runInContext(script, ctx);
 (async()=>{
@@ -34,6 +34,12 @@ for (const script of scripts) vm.runInContext(script, ctx);
  assert.equal(datasets[0].pointStyle[1],'triangle');
  assert(element('runStatRow').innerHTML.includes('6-sigma width'));
  assert(element('runSigmaNote').textContent.includes('sample standard deviation'));
+ const queryCount=calls.length;
+ element('run_export_csv').events.click(); element('run_export_png').events.click();
+ assert.equal(csvExports[0].rows.length,2);assert.equal(csvExports[0].rows[0].VALUEMEAN,973.6);
+ assert.equal(csvExports[0].rows[1].OUTSIDE_3SIGMA,true);assert.equal(images.length,1);
+ assert.equal(calls.length,queryCount,'Chart exports must not repeat the database query');
+
 
  element('run_limit').value='147'; await element('run_limit').events.change();
  const custom=new URLSearchParams(calls.at(-1).split('?')[1]);

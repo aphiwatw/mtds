@@ -54,6 +54,8 @@ def array_samples(raw):
 
 
 def register_explorer_routes(app, backend, cfg, require_auth):
+    from .run_chart_cache import RunChartCache
+    run_cache = RunChartCache(getattr(cfg, "RUN_CHART_CACHE_SECS", 30))
     def spec_for(table, step_id, record_id=None, columns=None):
         filters = [Filter("TESTHEADERSTEPID", "eq", step_id)]
         if record_id is not None:
@@ -74,31 +76,69 @@ def register_explorer_routes(app, backend, cfg, require_auth):
         rows = backend.query_all(spec_for("arraydata", step_id, columns=columns), cfg.MAX_ROW_CAP)
         return jsonify(rows=rows, capped=len(rows) >= cfg.MAX_ROW_CAP)
 
+    def plot_arrays(step_id, array_id):
+        y_row = record_for("arraydata", step_id, array_id)
+        if y_row is None:
+            return None
+        x_id = request.args.get("x_array_id")
+        x_row = None
+        if x_id:
+            try:
+                x_id = int(x_id)
+            except ValueError:
+                raise FilterError("X array ID must be an integer.")
+            x_row = record_for("arraydata", step_id, x_id)
+            if x_row is None:
+                return None
+        y_samples = array_samples(y_row.get("ARRAYVALUE"))
+        x_samples = array_samples(x_row.get("ARRAYVALUE")) if x_row else None
+        count = max(len(y_samples), len(x_samples)) if x_samples is not None else len(y_samples)
+        pairs = []
+        for index in range(count):
+            y = y_samples[index] if index < len(y_samples) else None
+            x = x_samples[index] if x_samples is not None and index < len(x_samples) else None
+            pairs.append({"index": index + 1, "x": x["value"] if x else (index + 1 if x_samples is None else None),
+                          "y": y["value"] if y else None,
+                          "x_raw": x["raw"] if x else (str(index + 1) if x_samples is None else ""),
+                          "y_raw": y["raw"] if y else ""})
+        return y_row, x_row, pairs, len(y_samples), len(x_samples) if x_samples is not None else None
+
     @app.get("/api/explorer/steps/<int:step_id>/arrays/<int:array_id>")
     @require_auth
     def explorer_array(step_id, array_id):
-        row = record_for("arraydata", step_id, array_id)
-        if row is None:
+        data = plot_arrays(step_id, array_id)
+        if data is None:
             return jsonify(error="Array not found for this step."), 404
-        samples = array_samples(row.pop("ARRAYVALUE", None))
-        total = len(samples)
+        row, x_row, pairs, y_count, x_count = data
+        total = len(pairs)
         cap = max(2, cfg.ARRAY_CHART_MAX_POINTS)
-        if total > cap:
-            samples = [samples[round(i * (total - 1) / (cap - 1))] for i in range(cap)]
-        return jsonify(array=row, points=[{"x": p["index"], "y": p["value"]} for p in samples],
-                       total_points=total, plotted_points=len(samples), sampled=total > cap)
+        numeric_pairs = sum(pair["x"] is not None and pair["y"] is not None for pair in pairs)
+        shown = [pairs[round(i * (total - 1) / (cap - 1))] for i in range(cap)] if total > cap else pairs
+        points = [{"x": pair["x"], "y": pair["y"]} for pair in shown]
+        for record in (row, x_row):
+            if record:
+                record.pop("ARRAYVALUE", None)
+        return jsonify(array=row, x_array=x_row, points=points, total_points=total,
+                       plotted_points=len(points), sampled=total > cap, paired_points=numeric_pairs,
+                       x_count=x_count, y_count=y_count, length_mismatch=x_count is not None and x_count != y_count)
 
     @app.get("/api/explorer/steps/<int:step_id>/arrays/<int:array_id>/csv")
     @require_auth
     def explorer_array_csv(step_id, array_id):
-        row = record_for("arraydata", step_id, array_id)
-        if row is None:
+        data = plot_arrays(step_id, array_id)
+        if data is None:
             return jsonify(error="Array not found for this step."), 404
+        row, x_row, pairs, _, _ = data
         output = io.StringIO(newline="")
         writer = csv.writer(output)
-        writer.writerow(["ARRAYDATAID", "ARRAYPARAMETERID", "PARAMETERNAME", "UNITS", "ARRAYPOSITION", "SAMPLEINDEX", "RAWVALUE"])
-        for sample in array_samples(row.get("ARRAYVALUE")):
-            writer.writerow([row.get(c) for c in ("ARRAYDATAID", "ARRAYPARAMETERID", "PARAMETERNAME", "UNITS", "ARRAYPOSITION")] + [sample["index"], sample["raw"]])
+        if x_row is None:
+            writer.writerow(["ARRAYDATAID", "ARRAYPARAMETERID", "PARAMETERNAME", "UNITS", "ARRAYPOSITION", "SAMPLEINDEX", "RAWVALUE"])
+            for pair in pairs:
+                writer.writerow([row.get(c) for c in ("ARRAYDATAID", "ARRAYPARAMETERID", "PARAMETERNAME", "UNITS", "ARRAYPOSITION")] + [pair["index"], pair["y_raw"]])
+        else:
+            writer.writerow(["SAMPLEINDEX", "X_ARRAYDATAID", "X_PARAMETERNAME", "X_UNITS", "X_RAWVALUE", "Y_ARRAYDATAID", "Y_PARAMETERNAME", "Y_UNITS", "Y_RAWVALUE"])
+            for pair in pairs:
+                writer.writerow([pair["index"], x_row["ARRAYDATAID"], x_row["PARAMETERNAME"], x_row.get("UNITS"), pair["x_raw"], row["ARRAYDATAID"], row["PARAMETERNAME"], row.get("UNITS"), pair["y_raw"]])
         return Response(output.getvalue().encode("utf-8-sig"), mimetype="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="array_{array_id}.csv"'})
 
@@ -155,7 +195,12 @@ def register_explorer_routes(app, backend, cfg, require_auth):
             filters.update(_latest=True, date_from=start.isoformat(), date_to=end.isoformat())
         else:
             filters.update(date_from=start.isoformat(), date_to=end.isoformat())
-        result = backend.param_series(filters, parameter, cfg.MAX_ROW_CAP, limit=limit)
+        scope_keys = ("family", "part", "operation", "step", "serial", "parameter_id", "operationstep_id", "temperature")
+        cache_key = (parameter, latest, limit, tuple(filters.get(key) for key in scope_keys),
+                     None if latest else filters.get("date_from"), None if latest else filters.get("date_to"))
+        result, age = run_cache.get(cache_key, lambda: backend.param_series(filters, parameter, cfg.MAX_ROW_CAP, limit=limit))
+        result["cache_hit"] = age is not None
+        result["cache_age_seconds"] = age
         if result.get("timed_out"):
             result["error"] = "Run-chart query timed out. Narrow the period, lower the point limit, or select This serial only."
             return jsonify(result), 504
