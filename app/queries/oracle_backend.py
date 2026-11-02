@@ -312,6 +312,33 @@ class OracleBackend:
         _, rows = self._run(sql, b)
         return rows
 
+    def iter_export_rows(self, spec, batch_size=1000):
+        """Uncapped export with one consistent query and bounded fetch buffers."""
+        meta = TABLES[spec.table_key]
+        columns = spec.columns or meta["columns"]
+        where, binds = self._where(spec)
+        order = ""
+        if spec.sort_by:
+            direction = "DESC" if spec.sort_dir == "desc" else "ASC"
+            order = f" ORDER BY {spec.sort_by} {direction}"
+            if not (spec.date_column == spec.sort_by and (spec.date_from or spec.date_to)):
+                order += " NULLS LAST"
+            if spec.table_key == "testheader" and spec.sort_by == "STARTTIME":
+                order += f", TESTHEADERID {direction}"
+        sql = f"SELECT {', '.join(columns)} FROM {_qualified(meta['view'], self.schema)}{where}{order}"
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.arraysize = batch_size
+                cursor.prefetchrows = batch_size
+                cursor.execute(sql, binds)
+                names = [column[0] for column in cursor.description]
+                while True:
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    for values in batch:
+                        yield dict(zip(names, self._clean_row(values)))
+
     def latest_serials(self, spec, limit):
         """Stream newest runs until enough distinct serials have been found."""
         where, base_binds = self._where(spec)
@@ -1057,7 +1084,7 @@ class OracleBackend:
         batch_size = max(1, min(500, self.cfg.MAX_ROW_CAP))
         columns = ("STARTTIME", "SERIALNUMBER", "VALUEMEAN", "RESULT", "TESTSTATION",
                    "OPERATORID", "UNITS", "SPECMIN", "SPECMAX", "PARTNUMBER",
-                   "OPERATIONNAME", "OPERATIONSTEPNAME")
+                   "OPERATIONNAME", "OPERATIONSTEPNAME", "TESTHEADERID", "MEASUREMENTPARAMETERID")
         cursor = None
         rows = []
 
@@ -1072,7 +1099,7 @@ class OracleBackend:
                     raise MeasurementWindowTimeout(rows) from error
                 raise
 
-        while len(rows) < cap:
+        while cap is None or len(rows) < cap:
             header_filters.update(date_from=window_start.isoformat(), date_to=window_end.isoformat())
             header_where, header_binds = self._analytics_where(header_filters)
             page_where = header_where + " AND STARTTIME IS NOT NULL"
@@ -1093,7 +1120,7 @@ class OracleBackend:
                 continue
             # Parent headers already enforce family/product/operation/serial
             # and time bounds. Avoid repeating those joined-view predicates.
-            binds = {"remaining": cap - len(rows)}
+            binds = {"remaining": cap - len(rows)} if cap is not None else {}
             clauses = ["VALUEMEAN IS NOT NULL"]
             if f.get("parameter_id"):
                 clauses.append("PARAMETERID = :chart_parameter_id")
@@ -1113,12 +1140,25 @@ class OracleBackend:
                 name = f"chart_header_{index}"
                 names.append(":" + name)
                 binds[name] = header["TESTHEADERID"]
-            rows.extend(run(
-                f"SELECT /*+ FIRST_ROWS({cap}) */ {', '.join(columns)} "
-                f"FROM {self._meas_view()} WHERE {' AND '.join(clauses)} "
-                f"AND TESTHEADERID IN ({', '.join(names)}) "
-                "ORDER BY STARTTIME DESC, TESTHEADERID DESC, MEASUREMENTPARAMETERID DESC "
-                "FETCH FIRST :remaining ROWS ONLY", binds))
+            measurement_cursor = None
+            while cap is None or len(rows) < cap:
+                measurement_binds = dict(binds)
+                measurement_limit = min(1000, cap - len(rows)) if cap is not None else 1000
+                measurement_binds["remaining"] = measurement_limit
+                measurement_where = " AND TESTHEADERID IN (" + ", ".join(names) + ")"
+                if measurement_cursor:
+                    measurement_where += " AND (STARTTIME < :measurement_time OR (STARTTIME = :measurement_time AND TESTHEADERID < :measurement_header) OR (STARTTIME = :measurement_time AND TESTHEADERID = :measurement_header AND MEASUREMENTPARAMETERID < :measurement_id))"
+                    measurement_binds.update(measurement_time=measurement_cursor[0], measurement_header=measurement_cursor[1], measurement_id=measurement_cursor[2])
+                batch = run(
+                    f"SELECT /*+ FIRST_ROWS(1000) */ {', '.join(columns)} "
+                    f"FROM {self._meas_view()} WHERE {' AND '.join(clauses)}{measurement_where} "
+                    "ORDER BY STARTTIME DESC, TESTHEADERID DESC, MEASUREMENTPARAMETERID DESC "
+                    "FETCH FIRST :remaining ROWS ONLY", measurement_binds)
+                rows.extend(batch)
+                if len(batch) < measurement_limit:
+                    break
+                last = batch[-1]
+                measurement_cursor = (last["STARTTIME"], last["TESTHEADERID"], last["MEASUREMENTPARAMETERID"])
             cursor = (headers[-1]["STARTTIME"], headers[-1]["TESTHEADERID"])
             if len(headers) < batch_size:
                 if window_start <= floor:
@@ -1154,6 +1194,8 @@ class OracleBackend:
         else:
             cap = default_cap
         cap = min(cap, row_cap if row_cap and row_cap > 0 else cap, all_cap)
+        if ff.get("_explorer"):
+            cap = None if fetch_all else limit
         b["rowcap"] = cap
 
         # PERFORMANCE NOTES
@@ -1210,7 +1252,7 @@ class OracleBackend:
         t0 = _time.time()
         partial = False
         try:
-            if ff.get("_latest") or (ff.get("_explorer") and not ff.get("serial")):
+            if ff.get("_latest") or ff.get("_explorer"):
                 rows = self._latest_measurement_rows(ff, parameter, cap)
             else:
                 _, rows = self._run(sql, b, timeout_secs=(ff.get("_timeout_secs") or trend_to or None))
@@ -1262,7 +1304,7 @@ class OracleBackend:
         return {
             "parameter": parameter, "points": pts, "n": len(pts),
             "spec_min": specmin, "spec_max": specmax, "stats": stats,
-            "cap": cap, "capped": len(rows) >= cap, "partial": partial,
+            "cap": cap, "capped": cap is not None and len(rows) >= cap, "partial": partial,
             "warning": "Query time budget reached; showing the points already retrieved. Narrow the period or choose This serial only for a complete selection." if partial else None,
             "context": {
                 "part": ctx_part if ctx_part is not None else (f.get("part") if f else None),

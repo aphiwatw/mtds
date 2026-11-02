@@ -43,8 +43,8 @@ async function loadOperationMisc(headerId, host) {
     const data = await MTDS.api("/api/explorer/runs/" + headerId + "/misc", { noWheel: true });
     if (!data.rows.length) { host.innerHTML = ""; return; }
     host.innerHTML = '<div style="margin-bottom:16px"><h4>Operation information</h4>' +
-      '<div style="overflow-x:auto"><table class="data explorer-info"><thead><tr><th>Description</th><th>Value</th><th>Additional fields</th></tr></thead><tbody>' +
-      data.rows.map(row => '<tr><td>' + MTDS.fmt(row.MISCDESC) + '</td><td>' + MTDS.fmt(row.MISCVALUE) + '</td><td><details><summary>View all fields</summary>' + explorerRecordFields(row, data.columns) + '</details></td></tr>').join("") + '</tbody></table></div>' +
+      '<div style="overflow-x:auto"><table class="data explorer-info"><thead><tr><th>Description</th><th>Value</th></tr></thead><tbody>' +
+      data.rows.map(row => '<tr><td>' + MTDS.fmt(row.MISCDESC) + '</td><td>' + MTDS.fmt(row.MISCVALUE) + '</td></tr>').join("") + '</tbody></table></div>' +
       (data.capped ? '<div class="warn-banner">Operation information is limited to ' + data.row_cap + ' records.</div>' : '') + '</div>';
   } catch (error) {
     host.innerHTML = '<div class="muted">Could not load operation information: ' + MTDS.esc(error.message) + '</div><button class="btn" type="button">Retry operation information</button>';

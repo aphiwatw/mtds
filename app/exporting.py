@@ -26,6 +26,24 @@ def to_csv(rows: list[dict], columns: list[str]) -> bytes:
     return buf.getvalue().encode("utf-8-sig")  # BOM for Excel friendliness
 
 
+def csv_chunks(rows, columns, batch_size=1000):
+    """Encode an iterable in bounded batches, with a single Excel-friendly BOM."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(columns)
+    yield b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
+    buf.seek(0)
+    buf.truncate(0)
+    for index, row in enumerate(rows, 1):
+        writer.writerow([_fmt(row.get(column)) for column in columns])
+        if index % batch_size == 0:
+            yield buf.getvalue().encode("utf-8")
+            buf.seek(0)
+            buf.truncate(0)
+    if buf.tell():
+        yield buf.getvalue().encode("utf-8")
+
+
 def to_xlsx(rows: list[dict], columns: list[str], sheet_name: str = "Data") -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill

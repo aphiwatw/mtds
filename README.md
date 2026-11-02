@@ -172,7 +172,7 @@ Verify the connection at <http://127.0.0.1:5000/api/health> — it returns
 | `MTDS_ORACLE_THICK` | `0` | Set `1` to enable thick mode (needs Instant Client). |
 | `MTDS_ORACLE_LIB_DIR` | — | Instant Client path (Windows/macOS thick mode). |
 | `MTDS_ORACLE_POOL_MIN` / `_MAX` / `_INCREMENT` | `1` / `8` / `1` | Pool sizing. |
-| `MTDS_MAX_ROW_CAP` | `5000` | Hard ceiling on rows any query may return. |
+| `MTDS_MAX_ROW_CAP` | `5000` | Row ceiling for interactive queries; Yield raw CSV exports all matches. |
 | `MTDS_DEFAULT_PAGE_SIZE` / `MTDS_MAX_PAGE_SIZE` | `50` / `500` | Grid paging. |
 | `MTDS_LOOKBACK_DAYS` | `7` | Recency window for the family/station/operator/parameter dropdowns. In Oracle mode this adds `AND STARTTIME > SYSDATE - :days` to the `SELECT DISTINCT ... FROM testheader_v` lookup queries, so only families seen in the last N days appear. `0` = no time limit. |
 | `MTDS_HOST` / `MTDS_PORT` | `127.0.0.1` / `5000` | Server bind address. |
@@ -358,7 +358,7 @@ analytics; Dashboard's latest-500 table follows the same behavior.
 Dashboard chart queries preserve the filtered Oracle view query block with
 `NO_MERGE`, avoiding the full-view aggregate plan that timed out. Analytics
 still include every matching run in the chosen period. The latest-500 table
-shows SERIALNUMBER, OPERATIONNAME, STARTTIME, CYCLETIME (minutes), and RESULT.
+shows SERIALNUMBER, PARTNUMBER, OPERATIONNAME, STARTTIME, CYCLETIME, and RESULT.
 Missing or negative cycle times are displayed as unavailable.
 
 
@@ -389,13 +389,14 @@ files must be readable by the service account. Downloads use `ARCHIVEFILENAME`
 first, then `ATTACHMENTFLENAME`, exactly as stored in the database, without
 remapping folders. Missing files produce a visible message.
 
-Measurement run charts open without executing a query. Choose the period,
-point limit (500 / 2000 / 5000), and scope, then click **Plot**. Defaults are
-**This serial only** and 24 hours around the selected measurement, including
-historical records. Family, operation, step, parameter ID, and temperature
+Measurement run charts automatically load the latest 500 points by default,
+scoped to the same product, operation and step. Choose **Number of data points**
+for an editable latest-point count, or **Custom datetime duration** to enter
+Start/End and click **Plot**. Duration mode returns all matching points instead
+of using the point-count input. Family, operation, step, parameter ID, and temperature
 retain measurement context. Wider production charts use a header-driven Oracle
 query plan. Requests enforce `MTDS_EXPLORER_RUN_MAX_DAYS` (31 by default), the
-server row ceiling, and `MTDS_EXPLORER_RUN_TIMEOUT_SECS` (15 seconds). Timeout
+server row ceiling, and `MTDS_EXPLORER_RUN_TIMEOUT_SECS` (60 seconds by default). Timeout
 messages offer narrower controls instead of presenting a false empty dataset.
 
 Regression checks: `python -B -m unittest test_filters test_explorer -v`.
@@ -407,9 +408,10 @@ The standalone Parameter Trend page has been removed. Measurement run charts rem
 Explorer measurement tables omit STATUS and CONDITIONS, including the column
 picker. Opening a measurement run chart automatically requests the latest 500
 matching points for the same product, operation and step. The numeric point
-limit is editable up to the server row ceiling. Start/End show the first/last
-returned point times. Changing points or scope refreshes the latest request;
-editing Start/End and clicking Plot uses that explicit period. The Last 24 hours
+count is editable without a fixed point ceiling. Start/End show the first/last
+returned point times in point-count mode. Changing points refreshes that request.
+Select Custom datetime duration to edit Start/End and click Plot; the entered
+bounds are preserved after loading and when changing scope. The Last 24 hours
 button is removed. Latest-point searches use daily indexed batches within the
 configured Explorer search horizon (31 days by default); if fewer points are
 found, the chart states this horizon and allows entering an older period.
@@ -486,7 +488,34 @@ source has no product-family column; it is always queried by the exact module.
 Expanding an operation loads any `TESTHEADERMISC_V` records with that exact
 `TESTHEADERID`, within the configured product families. Operation information
 appears above its steps only when records exist. Description/value pairs are shown
-with expandable full source fields, and duplicate view rows are removed. These
+as description/value pairs, and duplicate view rows are removed. These
 optional queries fail independently, so step and measurement browsing still works
 if either additional source is unavailable. Fixture mode includes the two sample
 sheets from `TDS_SAMPLE_DATA.xlsx`.
+
+Yield Analysis supports an optional exact part-number filter alongside product
+family and duration. Leave it blank for all part numbers. This is a typed field
+with no database lookup; the selection applies to every chart, chart-data CSV,
+and raw-run CSV export.
+
+Yield Analysis raw CSV exports have no row-count cap. All matching test runs
+are exported with the applied family, part number and datetime filters. Oracle
+uses a single query and fetches in batches; CSV is written to a temporary file
+before downloading, avoiding an unbounded in-memory result and preventing
+successful-looking partial files if the database query fails. Large exports may
+take longer; database call timeouts and available disk space still apply.
+
+Explorer run charts have no fixed point-count ceiling. Custom datetime duration
+queries return all matching points; All data points queries use the configured
+recent search horizon. Number of data points still supports a chosen latest-N
+count (500 by default), without the interactive grid row cap. Date-window and
+query-time limits still apply, and partial results are labeled. Large chart
+lines can be simplified for rendering; sigma statistics and raw CSV use all
+returned points. Uncapped results bypass the short-lived response cache.
+
+Run-chart queries have an editable **Timeout (seconds)** input. Choose a longer
+budget and click Plot to retry a slow query without changing the server settings.
+The default is `MTDS_EXPLORER_RUN_TIMEOUT_SECS` (60); the selectable maximum is
+`MTDS_EXPLORER_RUN_MAX_TIMEOUT_SECS` (300). Explicit environment settings override
+the defaults. Timeout errors show the selected budget and retry guidance; partial
+results remain labeled. The selection persists while opening other measurements.

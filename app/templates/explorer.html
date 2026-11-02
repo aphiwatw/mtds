@@ -68,15 +68,18 @@
     </div>
     <div class="modal-body">
       <div class="filterbar" style="margin-bottom:12px">
+        <label class="field">Query by<select id="run_mode"><option value="points">Number of data points</option><option value="period">Custom datetime duration</option><option value="all">All data points</option></select></label>
         <label class="field">Start
           <input type="datetime-local" id="run_from" step="1"></label>
         <label class="field">End
           <input type="datetime-local" id="run_to" step="1"></label>
         <button class="btn btn-primary" id="run_apply">Plot</button>
-        <label class="field">Points<input type="number" id="run_limit" min="1" max="{{ config.MAX_ROW_CAP }}" step="1" value="500"></label>
+        <label class="field" id="runPointsField">Points<input type="number" id="run_limit" min="1" step="1" value="500"></label>
         <label class="field">Scope<select id="run_scope"><option value="context">Same product / operation / step</option><option value="serial">This serial only</option></select></label>
+        <label class="field">Timeout (seconds)<input type="number" id="run_timeout" min="1" max="{{ config.EXPLORER_RUN_MAX_TIMEOUT_SECS }}" value="{{ config.EXPLORER_RUN_TIMEOUT_SECS }}" step="1" title="Increase this for slower queries, then click Plot"></label>
         <span class="hint" id="run_meta" style="margin-left:auto"></span>
       </div>
+      <div class="hint" id="runModeNote" style="margin-bottom:10px"></div>
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
         <span class="hint">Scroll to zoom · drag to pan · Shift+drag to box-zoom</span>
         <button class="btn btn-ghost" id="run_reset_zoom">Reset zoom</button>
@@ -421,7 +424,6 @@ function closeLightbox() {
 // ---------- Parameter run-chart modal ----------
 let _runExport = null;
 let _runChart = null;
-let _runRangeDirty = false;
 let _runCtx = null;  // { parameter, operation, step }
 
 function toLocalInputValue(d) {
@@ -450,7 +452,8 @@ function openParamRunChart(row) {
   document.getElementById("run_limit").value = "500";
   document.getElementById("run_from").value = "";
   document.getElementById("run_to").value = "";
-  _runRangeDirty = false;
+  document.getElementById("run_mode").value = "points";
+  setRunQueryMode();
   const ov = document.getElementById("runModal");
   ov.classList.add("show");
   ov.setAttribute("aria-hidden", "false");
@@ -459,6 +462,18 @@ function openParamRunChart(row) {
   if (_runChart) { _runChart.destroy(); _runChart = null; }
   runParamChart();
 
+}
+
+function setRunQueryMode() {
+  const mode = document.getElementById("run_mode").value;
+  const period = mode === "period";
+  document.getElementById("runPointsField").style.display = mode === "points" ? "" : "none";
+  document.getElementById("run_limit").disabled = mode !== "points";
+  ["run_from", "run_to"].forEach(id => { document.getElementById(id).readOnly = !period; });
+  document.getElementById("runModeNote").textContent = period
+    ? "Choose Start and End, then click Plot. All matching points within the selected period (up to {{ config.EXPLORER_RUN_MAX_DAYS }} days); query time limits still apply."
+    : mode === "all" ? "Fetch all matching points in the last {{ config.EXPLORER_RUN_MAX_DAYS }} days. Query time limits still apply."
+    : "Fetch the latest requested number of points, without a fixed server point cap. Start and End show the first and last returned points.";
 }
 
 function runContextLabel(ctx) {
@@ -494,26 +509,34 @@ async function runParamChart() {
   if (!_runCtx) return;
   const fromV = document.getElementById("run_from").value;
   const toV = document.getElementById("run_to").value;
-  if (_runRangeDirty && (!fromV || !toV || new Date(fromV) > new Date(toV))) { MTDS.toast("Choose valid start and end datetimes.", true); return; }
-  const limit = Number(document.getElementById("run_limit").value);
-  const maximum = Number(document.getElementById("run_limit").max);
-  if (!Number.isInteger(limit) || limit < 1 || (maximum > 0 && limit > maximum)) {
-    MTDS.toast("Enter a whole-number point limit between 1 and " + maximum + ".", true);
+  const period = document.getElementById("run_mode").value === "period";
+  if (period && (!fromV || !toV || !Number.isFinite(new Date(fromV).getTime()) || !Number.isFinite(new Date(toV).getTime()) || new Date(fromV) > new Date(toV))) { MTDS.toast("Choose valid start and end datetimes.", true); return; }
+  const allPoints = period || document.getElementById("run_mode").value === "all";
+  const limit = allPoints ? null : Number(document.getElementById("run_limit").value);
+  if (!allPoints && (!Number.isSafeInteger(limit) || limit < 1)) {
+    MTDS.toast("Enter a positive whole-number point count.", true);
+    return;
+  }
+  const timeout = Number(document.getElementById("run_timeout").value);
+  const maxTimeout = Number(document.getElementById("run_timeout").max);
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > maxTimeout) {
+    MTDS.toast("Enter a timeout between 1 and " + maxTimeout + " seconds.", true);
     return;
   }
   const q = {
+    timeout_secs: timeout,
     parameter: _runCtx.parameter,
     family: _runCtx.family,
     serial: document.getElementById("run_scope").value === "serial" ? _runCtx.serial : "",
     parameter_id: _runCtx.parameter_id,
     operationstep_id: _runCtx.operationstep_id,
     temperature: _runCtx.temperature,
-    limit,
+    ...(allPoints ? { all: "1" } : { limit }),
     part: _runCtx.part,
     operation: _runCtx.operation,
     step: _runCtx.step,
   };
-  if (_runRangeDirty) {
+  if (period) {
     q.date_from = fromV.replace("T", " ");
     q.date_to = toV.replace("T", " ");
   } else {
@@ -529,7 +552,7 @@ async function runParamChart() {
   const meta = document.getElementById("run_meta");
   meta.textContent = "";
   // Rolling/loading state while the (potentially slow) query runs.
-  showRunLoading(true, "Querying measurement data...");
+  showRunLoading(true, "Querying measurement data (up to " + timeout + " seconds)...");
   document.getElementById("run_apply").disabled = true;
 
   let d;
@@ -542,10 +565,10 @@ async function runParamChart() {
   showRunLoading(false);
   document.getElementById("run_apply").disabled = false;
 
-  if (d.points && d.points.length) {
+  if (!period && d.points && d.points.length) {
     document.getElementById("run_from").value = toLocalInputValue(new Date(d.points[0].t));
     document.getElementById("run_to").value = toLocalInputValue(new Date(d.points[d.points.length - 1].t));
-  } else {
+  } else if (!period) {
     document.getElementById("run_from").value = "";
     document.getElementById("run_to").value = "";
   }
@@ -562,7 +585,7 @@ async function runParamChart() {
     if (_runChart) { _runChart.destroy(); _runChart = null; }
     document.getElementById("runStatRow").innerHTML = "";
     document.getElementById("runSigmaNote").textContent = "";
-    meta.textContent = d.error || (d.search_days ? "No matching points in the last " + d.search_days + " days. Enter Start and End to query an older period." : "No data in this window.");
+    meta.textContent = d.error || (d.search_days ? "No matching points in the last " + d.search_days + " days. Select Custom datetime duration to query an older period." : "No data in this window.");
     return;
   }
   meta.textContent = d.n + " point" + (d.n === 1 ? "" : "s") +
@@ -570,9 +593,10 @@ async function runParamChart() {
     (d.points[0].units ? " · " + d.points[0].units : "");
 
   if (d.search_days && d.n < d.requested_limit) {
-    meta.textContent += "; " + d.n + " of " + d.requested_limit + " requested points found in the last " + d.search_days + " days. Edit Start/End for an older period.";
+    meta.textContent += "; " + d.n + " of " + d.requested_limit + " requested points found in the last " + d.search_days + " days. Select Custom datetime duration for an older period.";
   }
 
+  if (d.n > 2000) meta.textContent += " (large charts may simplify the displayed line; statistics and raw CSV use every returned point)";
   if (d.partial && d.warning) meta.textContent += " Partial result: " + d.warning;
   if (d.cache_hit) meta.textContent += " (reused response, " + (d.cache_age_seconds || 0) + " seconds old)";
 
@@ -607,9 +631,9 @@ async function runParamChart() {
   const ds = [{
     label: _runCtx.parameter, data: pts, parsing: false,
     borderColor: blue.p600, backgroundColor: "rgba(31,78,140,.08)",
-    pointBackgroundColor: pts.map(p => p._p.outside_3sigma || ["FAILED", "FAIL"].includes(String(p._p.result || "").toUpperCase()) ? blue.fail : blue.p500),
-    pointStyle: pts.map(p => p._p.outside_3sigma ? "triangle" : "circle"),
-    pointRadius: pts.map(p => p._p.outside_3sigma ? 6 : (pts.length > 800 ? 1.5 : 3)),
+    pointBackgroundColor: ctx => ctx.raw && (ctx.raw._p.outside_3sigma || ["FAILED", "FAIL"].includes(String(ctx.raw._p.result || "").toUpperCase())) ? blue.fail : blue.p500,
+    pointStyle: ctx => ctx.raw && ctx.raw._p.outside_3sigma ? "triangle" : "circle",
+    pointRadius: ctx => ctx.raw && ctx.raw._p.outside_3sigma ? 6 : (pts.length > 800 ? 1.5 : 3),
     tension: 0, fill: false, showLine: true,
   }];
   function hline(value, label, color = blue.fail, dash = [6, 4]) {
@@ -630,7 +654,7 @@ async function runParamChart() {
   _runChart = new Chart(document.getElementById("runChart"), {
     type: "line", data: { datasets: ds },
     options: {
-      responsive: true, maintainAspectRatio: false,
+      responsive: true, maintainAspectRatio: false, parsing: false,
       animation: pts.length > 1500 ? false : undefined,  // snappier for big sets
       scales: {
         x: { type: "time",
@@ -641,6 +665,7 @@ async function runParamChart() {
         y: { title: { display: true, text: _runCtx.parameter } },
       },
       plugins: {
+        decimation: { enabled: true, algorithm: "min-max", threshold: 2000 },
         legend: { display: true },
         tooltip: { callbacks: {
           title: (items) => new Date(items[0].parsed.x).toISOString().replace("T", " ").slice(0, 19),
@@ -717,9 +742,15 @@ async function runParamChart() {
   });
   document.getElementById("runClose").addEventListener("click", closeRunChart);
   document.getElementById("run_apply").addEventListener("click", runParamChart);
-  document.getElementById("run_scope").addEventListener("change", () => { _runRangeDirty = false; runParamChart(); });
-  document.getElementById("run_limit").addEventListener("change", () => { _runRangeDirty = false; runParamChart(); });
-  ["run_from", "run_to"].forEach(id => document.getElementById(id).addEventListener("change", () => { _runRangeDirty = true; }));
+  document.getElementById("run_scope").addEventListener("change", runParamChart);
+  document.getElementById("run_limit").addEventListener("change", () => { if (document.getElementById("run_mode").value === "points") runParamChart(); });
+  document.getElementById("run_mode").addEventListener("change", () => {
+    _runReq++;
+    if (_runAbort) _runAbort.abort();
+    showRunLoading(false);
+    document.getElementById("run_apply").disabled = false;
+    setRunQueryMode();
+  });
   document.getElementById("run_reset_zoom").addEventListener("click", () => {
     if (_runChart && _runChart.resetZoom) _runChart.resetZoom();
   });

@@ -321,7 +321,7 @@ def create_app(config_object: type = Config) -> Flask:
             filters=[Filter(column="PRODUCTFAMILYNAME", op="eq", value=f["family"])] if f["family"] else [],
             date_column="STARTTIME", date_from=f["date_from"], date_to=f["date_to"],
             sort_by="STARTTIME", sort_dir="desc",
-            columns=["SERIALNUMBER", "OPERATIONNAME", "STARTTIME", "ENDTIME", "RESULT"],
+            columns=["SERIALNUMBER", "PARTNUMBER", "OPERATIONNAME", "STARTTIME", "ENDTIME", "RESULT"],
         )
         spec.validate(cfg.MAX_PAGE_SIZE)
         limit = min(500, cfg.MAX_ROW_CAP)
@@ -329,7 +329,7 @@ def create_app(config_object: type = Config) -> Flask:
         for row in rows:
             row["CYCLETIME"] = cycle_time_minutes(row.get("STARTTIME"), row.pop("ENDTIME", None), precision=6)
         return jsonify(rows=rows,
-                       columns=["SERIALNUMBER", "OPERATIONNAME", "STARTTIME", "CYCLETIME", "RESULT"],
+                       columns=["SERIALNUMBER", "PARTNUMBER", "OPERATIONNAME", "STARTTIME", "CYCLETIME", "RESULT"],
                        numeric=["CYCLETIME"], datetime=["STARTTIME"],
                        cycle_time_units="minutes", limit=limit)
 
@@ -343,16 +343,36 @@ def create_app(config_object: type = Config) -> Flask:
         start, end = parse_dt(f["date_from"]), parse_dt(f["date_to"])
         if not start or not end or start > end:
             raise FilterError("Choose a valid datetime period.")
+        raw_filters = [Filter("PRODUCTFAMILYNAME", "eq", f["family"])] if f["family"] else []
+        if f["part"] not in (None, "", "all"):
+            raw_filters.append(Filter("PARTNUMBER", "eq", f["part"]))
         spec = QuerySpec(table_key="testheader", date_column="STARTTIME", date_from=f["date_from"], date_to=f["date_to"],
-                         filters=[Filter("PRODUCTFAMILYNAME", "eq", f["family"])] if f["family"] else [],
-                         sort_by="STARTTIME", sort_dir="desc")
+                         filters=raw_filters, sort_by="STARTTIME", sort_dir="desc")
         spec.validate(cfg.MAX_PAGE_SIZE)
-        fetched = backend.query_all(spec, cfg.MAX_ROW_CAP + 1)
-        capped = len(fetched) > cfg.MAX_ROW_CAP
-        rows = fetched[:cfg.MAX_ROW_CAP]
-        return Response(to_csv(rows, TABLES["testheader"]["columns"]), mimetype="text/csv",
-                        headers={"Content-Disposition": f'attachment; filename="yield_test_runs_up_to_{cfg.MAX_ROW_CAP}.csv"',
-                                 "X-Result-Capped": str(capped).lower(), "X-Row-Limit": str(cfg.MAX_ROW_CAP)})
+        # Prepare the complete file before sending it: database errors cannot
+        # otherwise be reported reliably once a streaming response has started.
+        import tempfile
+        from flask import send_file
+        from .exporting import csv_chunks
+        output = tempfile.TemporaryFile(mode="w+b")
+        rows = backend.iter_export_rows(spec)
+        try:
+            for chunk in csv_chunks(rows, TABLES["testheader"]["columns"]):
+                output.write(chunk)
+            size = output.tell()
+            output.seek(0)
+            response = send_file(output, mimetype="text/csv", as_attachment=True,
+                                 download_name="liteview_yield_test_runs.csv", conditional=False, max_age=0)
+            response.content_length = size
+            response.headers["X-Result-Capped"] = "false"
+            response.headers["Cache-Control"] = "no-store"
+            response.call_on_close(output.close)
+            return response
+        except BaseException:
+            output.close()
+            raise
+        finally:
+            rows.close()
 
     @app.route("/api/yield/matrix")
     @require_auth

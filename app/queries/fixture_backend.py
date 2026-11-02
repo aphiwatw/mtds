@@ -149,6 +149,10 @@ class FixtureBackend:
         cols = spec.columns or TABLES[spec.table_key]["columns"]
         return [{c: r.get(c) for c in cols} for r in matched]
 
+    def iter_export_rows(self, spec, batch_size=1000):
+        """Fixture exports include every matching source row."""
+        yield from self.query_all(spec, len(self._data[spec.table_key]))
+
     def latest_serials(self, spec, limit):
         """Latest matching run per serial, deduplicated before the row limit."""
         rows = self.query_all(spec, len(self._data["testheader"]))
@@ -594,10 +598,12 @@ class FixtureBackend:
             cap = default_cap
         if row_cap and row_cap > 0:
             cap = min(cap, row_cap, all_cap)
+        if f.get("_explorer"):
+            cap = None if fetch_all else limit
         # Keep the MOST RECENT cap points (matches the Oracle backend, which
         # fetches newest-first), then present ascending for the run chart.
         pts.sort(key=lambda p: (p["t"] is None, p["t"] or ""))
-        capped = len(pts) > cap
+        capped = cap is not None and len(pts) > cap
         if capped:
             pts = pts[-cap:]
         values = [p["value"] for p in pts]

@@ -127,13 +127,25 @@ class ExplorerTests(unittest.TestCase):
             self.assertEqual(self.query(**extra).status_code, 400, extra)
         self.assertEqual(self.client.get("/api/explorer/run-chart").status_code, 400)
 
-    def test_timeout_is_visible_and_point_limit_is_clamped(self):
+    def test_run_chart_timeout_is_user_selectable_and_validated(self):
+        with patch.object(self.backend, "param_series", return_value={"points": [], "n": 0}) as run:
+            for timeout in (30, 120, ExplorerConfig.EXPLORER_RUN_MAX_TIMEOUT_SECS):
+                response = self.query(parameter="TimeoutControlTest", timeout_secs=str(timeout))
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(run.call_args.args[0]["_timeout_secs"], timeout)
+                self.assertEqual(response.json["timeout_secs"], timeout)
+            self.assertEqual(run.call_count, 3)
+            for timeout in ("0", "-1", "1.5", "bad", str(ExplorerConfig.EXPLORER_RUN_MAX_TIMEOUT_SECS+1)):
+                self.assertEqual(self.query(timeout_secs=timeout).status_code, 400)
+            self.assertEqual(run.call_count, 3)
+
+    def test_timeout_is_visible_and_requested_point_count_is_preserved(self):
         with patch.object(self.backend, "param_series", return_value={"timed_out": True, "points": []}) as run:
             response = self.query(limit="999999")
             self.assertEqual(response.status_code, 504)
             self.assertIn("Narrow the period", response.json["error"])
-            self.assertEqual(run.call_args.kwargs["limit"], ExplorerConfig.MAX_ROW_CAP)
-            self.assertEqual(run.call_args.args[0]["_timeout_secs"], 15)
+            self.assertEqual(run.call_args.kwargs["limit"], 999999)
+            self.assertEqual(run.call_args.args[0]["_timeout_secs"], ExplorerConfig.EXPLORER_RUN_TIMEOUT_SECS)
 
 
 class SixSigmaTests(unittest.TestCase):

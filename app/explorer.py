@@ -204,14 +204,23 @@ def register_explorer_routes(app, backend, cfg, require_auth):
                    ("family", "part", "operation", "step", "serial", "parameter_id", "operationstep_id", "temperature")}
         if not filters["family"] or (not filters["serial"] and not (filters["part"] and filters["operation"] and filters["step"])):
             raise FilterError("Run charts require a product family and either a serial number or product, operation and step.")
+        fetch_all = request.args.get("all") == "1" or (not latest and not request.args.get("limit"))
+        limit = None
+        if not fetch_all:
+            try:
+                limit = int(request.args.get("limit", "500"))
+            except ValueError:
+                raise FilterError("Point count must be an integer.")
+            if limit < 1:
+                raise FilterError("Point count must be positive.")
+        maximum_timeout = cfg.EXPLORER_RUN_MAX_TIMEOUT_SECS
         try:
-            limit = int(request.args.get("limit", "500"))
+            timeout = int(request.args.get("timeout_secs", str(cfg.EXPLORER_RUN_TIMEOUT_SECS)))
         except ValueError:
-            raise FilterError("Point limit must be an integer.")
-        if limit < 1:
-            raise FilterError("Point limit must be positive.")
-        limit = min(limit, cfg.MAX_ROW_CAP, cfg.TREND_MAX_POINTS_ALL)
-        filters.update(_timeout_secs=cfg.EXPLORER_RUN_TIMEOUT_SECS, _explorer=True)
+            raise FilterError("Timeout must be a whole number of seconds.")
+        if not 1 <= timeout <= maximum_timeout:
+            raise FilterError(f"Choose a timeout between 1 and {maximum_timeout} seconds.")
+        filters.update(_timeout_secs=timeout, _explorer=True)
         if latest:
             end = datetime.now().replace(microsecond=0)
             start = end - timedelta(days=cfg.EXPLORER_RUN_MAX_DAYS)
@@ -219,13 +228,18 @@ def register_explorer_routes(app, backend, cfg, require_auth):
         else:
             filters.update(date_from=start.isoformat(), date_to=end.isoformat())
         scope_keys = ("family", "part", "operation", "step", "serial", "parameter_id", "operationstep_id", "temperature")
-        cache_key = (parameter, latest, limit, tuple(filters.get(key) for key in scope_keys),
+        cache_key = (parameter, latest, limit, timeout, tuple(filters.get(key) for key in scope_keys),
                      None if latest else filters.get("date_from"), None if latest else filters.get("date_to"))
-        result, age = run_cache.get(cache_key, lambda: backend.param_series(filters, parameter, cfg.MAX_ROW_CAP, limit=limit))
+        produce = lambda: backend.param_series(filters, parameter, cfg.MAX_ROW_CAP, limit=limit, fetch_all=fetch_all)
+        if fetch_all or limit > 10000:
+            result, age = produce(), None
+        else:
+            result, age = run_cache.get(cache_key, produce)
+        result["timeout_secs"] = timeout
         result["cache_hit"] = age is not None
         result["cache_age_seconds"] = age
         if result.get("timed_out"):
-            result["error"] = "Run-chart query timed out. Narrow the period, lower the point limit, or select This serial only."
+            result["error"] = f"Run-chart query timed out after {timeout} seconds. Narrow the period, select This serial only, or increase Timeout and click Plot again."
             return jsonify(result), 504
         band = three_sigma_band(point.get("value") for point in result.get("points", []) if point.get("t"))
         result["six_sigma"] = band
@@ -235,6 +249,7 @@ def register_explorer_routes(app, backend, cfg, require_auth):
             point["outside_3sigma"] = (value < band["lcl"] or value > band["ucl"]) if valid and band["sigma"] is not None else None
             point["sigma_z"] = (value - band["mean"]) / band["sigma"] if valid and band["sigma"] is not None and band["sigma"] > 0 else None
         result["range_mode"] = "latest" if latest else "period"
+        result["all_points"] = fetch_all
         if latest:
             result["search_days"] = cfg.EXPLORER_RUN_MAX_DAYS
             result["requested_limit"] = limit

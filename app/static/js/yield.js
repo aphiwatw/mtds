@@ -4,7 +4,7 @@ let matrixSnapshot = null, paretoSnapshot = null, fpySnapshot = null;
 const yieldRequests = { matrix: 0, pareto: 0, fpy: 0 };
 const val = id => document.getElementById(id).value;
 const durationFilter = MTDS.durationFilters(loadAll);
-function filters() { const period = durationFilter.read(); return period && Object.assign({ family: val("f_family") }, period); }
+function filters() { const period = durationFilter.read(); return period && Object.assign({ family: val("f_family"), part: val("f_part").trim() }, period); }
 function mkChart(id, type, data, options) {
   if (charts[id]) charts[id].destroy();
   charts[id] = new Chart(document.getElementById(id), { type, data, options: Object.assign({ responsive: true, maintainAspectRatio: false }, options || {}) });
@@ -71,7 +71,7 @@ function loadAll() {
   document.getElementById("yieldRawCsv").disabled = false;
   loadMatrix(base); loadPareto(base); loadFPY(base);
 }
-function withPeriod(row, selected) { return Object.assign({ PRODUCTFAMILYNAME: selected.family || "All configured families", FROM: selected.date_from, TO: selected.date_to }, row); }
+function withPeriod(row, selected) { return Object.assign({ PRODUCTFAMILYNAME: selected.family || "All configured families", PARTNUMBER: selected.part || "All part numbers", FROM: selected.date_from, TO: selected.date_to }, row); }
 function exportYieldRows(rows, filename) { if (rows.length) MTDS.downloadRowsCsv(rows, Object.keys(rows[0]), filename); }
 function bindChips(id, key, setter) {
   document.querySelectorAll("#" + id + " .chip").forEach(chip => chip.addEventListener("click", () => {
@@ -100,21 +100,12 @@ document.getElementById("fpyCsv").addEventListener("click", () => {
   const { rows, filters: selected } = fpySnapshot;
   exportYieldRows(rows.map(row => withPeriod({ OPERATIONNAME: row.operation, UNITS: row.units, FIRST_PASS_PERCENT: row.first_pass, FINAL_YIELD_PERCENT: row.final_yield }, selected)), "liteview_first_final_yield.csv");
 });
-document.getElementById("yieldRawCsv").addEventListener("click", async () => {
+document.getElementById("yieldRawCsv").addEventListener("click", () => {
   if (!appliedYieldFilters) return;
-  const button = document.getElementById("yieldRawCsv"), note = document.getElementById("yieldExportNote");
   const selected = Object.assign({}, appliedYieldFilters);
-  button.disabled = true; note.textContent = "Preparing raw run data...";
-  try {
-    const response = await fetch("/api/yield/raw.csv?" + MTDS.qs(selected));
-    if (!response.ok) { const error = await response.json(); throw new Error(error.error || "Export failed."); }
-    const capped = response.headers.get("X-Result-Capped") === "true";
-    const url = URL.createObjectURL(await response.blob()), link = document.createElement("a");
-    link.href = url; link.download = "liteview_yield_test_runs.csv";
-    document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    note.textContent = capped ? "Exported the latest " + yieldConfig.row_cap + " matching runs. More matches exist; narrow the period for a complete export." : "Raw run CSV exported for the applied family and period.";
-  } catch (error) { note.textContent = error.message; MTDS.toast(error.message, true); }
-  finally { button.disabled = false; }
+  document.getElementById("yieldExportNote").textContent = "Download requested for all matching runs. Large exports may take longer to prepare; watch your browser downloads.";
+  MTDS.download("/api/yield/raw.csv?" + MTDS.qs(selected));
 });
+
 document.querySelectorAll("[data-png]").forEach(button => button.addEventListener("click", () => { if (charts[button.dataset.png]) MTDS.exportChartPNG(charts[button.dataset.png], button.dataset.png); }));
-document.getElementById("heat").textContent = "Choose a product family and period, then click Apply or a duration button.";
+document.getElementById("heat").textContent = "Choose a product family, optional part number and period, then click Apply or a duration button.";

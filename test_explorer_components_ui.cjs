@@ -26,7 +26,7 @@ assert.equal(calls.length,0,'Bare page must not query either optional source');
  pending[0]({rows:[{LOT_NO:'OLD',SERIAL_NUMBER:'OLD_CHIP'}]});await first;
  assert(links.innerHTML.includes('NEW_CHIP'));assert(!links.innerHTML.includes('OLD_CHIP'));
  handler=()=>({rows:[],columns:[]});const host=element('misc');await ctx.loadOperationMisc(1,host);assert.equal(host.innerHTML,'');
- handler=()=>({rows:[{MISCDESC:'Temperature',MISCVALUE:0}],columns:['MISCDESC','MISCVALUE']});await ctx.loadOperationMisc(2,host);assert(host.innerHTML.includes('Operation information'));assert(host.innerHTML.includes('>0</td>'));
+ handler=()=>({rows:[{MISCDESC:'Temperature',MISCVALUE:0}],columns:['MISCDESC','MISCVALUE']});await ctx.loadOperationMisc(2,host);assert(host.innerHTML.includes('Operation information'));assert(!host.innerHTML.includes('View all fields'));assert(!host.innerHTML.includes('Additional fields'));assert(host.innerHTML.includes('>0</td>'));
  handler=()=>{throw new Error('<denied>');};await ctx.loadOperationMisc(3,host);assert(host.innerHTML.includes('&lt;denied&gt;'));assert(host.querySelector().events.click);
  const html=fs.readFileSync('app/templates/explorer.html','utf8');
  vm.runInContext(html.slice(html.indexOf('async function toggleRun('),html.indexOf('async function toggleStep(')),ctx);

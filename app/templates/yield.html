@@ -6,6 +6,7 @@
 {% block content %}
 <div class="filterbar">
   <label class="field">Product family<select id="f_family"></select></label>
+  <label class="field">Part number<input type="text" id="f_part" placeholder="All part numbers" autocomplete="off"></label>
   <div class="field"><span>Duration time</span>
     <div style="display:flex;gap:6px" role="group" aria-label="Duration time">
       <button class="btn btn-primary" type="button" data-duration="1" aria-pressed="true">Last 24 hours</button>
@@ -22,7 +23,7 @@
   <button class="btn" id="yieldRawCsv" disabled>Export raw runs CSV</button>
 </div>
 
-<div class="hint" id="yieldExportNote" style="margin-bottom:12px">Raw run exports include up to {{ config.MAX_ROW_CAP }} matching rows, newest first. Narrow the period for a complete export.</div>
+<div class="hint" id="yieldExportNote" style="margin-bottom:12px">Raw run exports include all matching rows for the applied family, part number and period, newest first. Large exports may take longer.</div>
 
 <div class="card" style="margin-bottom:16px">
   <div class="card-head">
