@@ -357,7 +357,7 @@
   };
   MTDS.chartDefaults = function () {
     if (!window.Chart) return;
-    Chart.defaults.font.family = "'IBM Plex Sans', system-ui, sans-serif";
+    Chart.defaults.font.family = "'Segoe UI', Arial, sans-serif";
     Chart.defaults.font.size = 11.5;
     Chart.defaults.color = "#3a4a60";
     Chart.defaults.plugins.legend.labels.boxWidth = 12;

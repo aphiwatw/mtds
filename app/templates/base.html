@@ -6,13 +6,11 @@
   <title>{% block title %}LITEVIEW{% endblock %} | Lumentum LITEVIEW</title>
   <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='img/lumentum.ico') }}">
   <link rel="shortcut icon" href="{{ url_for('static', filename='img/lumentum.ico') }}">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
+  <script src="{{ url_for('static', filename='vendor/chart.umd.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/chartjs-adapter-date-fns.bundle.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/hammer.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/chartjs-plugin-zoom.min.js') }}"></script>
 </head>
 <body>
 <div class="layout">

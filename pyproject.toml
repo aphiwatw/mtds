@@ -36,6 +36,7 @@ app = [
     "templates/*.html",
     "static/css/*.css",
     "static/js/*.js",
+    "static/vendor/*",
     "static/img/*.png",
     "static/img/*.ico",
     "fixtures/*.json",

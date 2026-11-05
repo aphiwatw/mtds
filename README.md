@@ -521,3 +521,40 @@ the defaults. Timeout errors show the selected budget and retry guidance; partia
 results remain labeled. The selection persists while opening other measurements. Refreshing a chart
 clears the previous plot and statistics, so a failed query cannot leave stale
 results displayed under newly selected filters.
+
+
+Offline / internal-network deployment
+-------------------------------------
+Charts and all page assets are served by LITEVIEW itself. The checked-in
+`app/static/vendor/` directory contains Chart.js, its bundled date-fns time
+adapter, Hammer.js, the zoom plugin, license notices, and an integrity manifest.
+The app uses installed system fonts. Client browsers and the application server
+need no internet connection to load charts, zoom/pan, or export PNG/CSV files.
+Oracle and any attachment/image shares must still be reachable on your internal
+network; `MTDS_DATA_BACKEND=fixture` is available for a database-free demo.
+
+Redeploy the updated application including `app/static/vendor/`, restart the
+service, then hard-refresh the browser (Ctrl+F5). Built Python packages include
+the vendor assets too. Do not copy only templates or application Python files.
+The Windows production launcher does not attempt an online pip installation.
+
+For a new machine without Python dependencies, prepare an offline wheelhouse
+on a connected machine with the same Windows architecture and Python version:
+
+```powershell
+python -m pip download --only-binary=:all: -r requirements.txt -d wheelhouse
+```
+
+Copy the project and `wheelhouse` to the deployment machine. With Python already
+installed, create a virtual environment and install without contacting PyPI:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --no-index --find-links=wheelhouse -r requirements.txt
+.\serve.bat
+```
+
+Maintainers can regenerate the pinned browser assets on a connected development
+machine with `python tools/vendor_frontend.py`. It verifies the npm archive
+integrity and records SHA-256 hashes of the installed asset/license files.
+Deployment never needs to run that script.

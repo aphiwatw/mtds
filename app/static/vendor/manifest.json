@@ -1,0 +1,96 @@
+[
+  {
+    "package": "chart.js",
+    "version": "4.4.1",
+    "role": "browser asset",
+    "source": "https://registry.npmjs.org/chart.js/-/chart.js-4.4.1.tgz",
+    "integrity": "sha512-C74QN1bxwV1v2PEujhmKjOZ7iUM4w6BWs23Md/6aOZZSlwMzeCIDGuZay++rBgChYru7/+QFeoQW0fQoP534Dg==",
+    "files": [
+      {
+        "file": "chart.umd.js",
+        "sha256": "74401d738dd3e03ee5dfb3b6841210fe2c4ead8a960c4011ca4ba0b78a9fd8f3"
+      },
+      {
+        "file": "chart.js-LICENSE.txt",
+        "sha256": "5a0877ad6d818529be4f33009d0942cdf7e2ed7656156f4aba7308459a546030"
+      }
+    ]
+  },
+  {
+    "package": "chartjs-adapter-date-fns",
+    "version": "3.0.0",
+    "role": "browser asset",
+    "source": "https://registry.npmjs.org/chartjs-adapter-date-fns/-/chartjs-adapter-date-fns-3.0.0.tgz",
+    "integrity": "sha512-Rs3iEB3Q5pJ973J93OBTpnP7qoGwvq3nUnoMdtxO+9aoJof7UFcRbWcIDteXuYd1fgAvct/32T9qaLyLuZVwCg==",
+    "files": [
+      {
+        "file": "chartjs-adapter-date-fns.bundle.min.js",
+        "sha256": "ea7ab30d26c38dcf1f2d26bb43e73a94537b58f1906f55e1a546dd09321b5615"
+      },
+      {
+        "file": "chartjs-adapter-date-fns-LICENSE.txt",
+        "sha256": "b4b8355c2cd2b18354980a0c6422181d7bd6e895d94ae88b3570e97c60eea03d"
+      }
+    ]
+  },
+  {
+    "package": "hammerjs",
+    "version": "2.0.8",
+    "role": "browser asset",
+    "source": "https://registry.npmjs.org/hammerjs/-/hammerjs-2.0.8.tgz",
+    "integrity": "sha512-tSQXBXS/MWQOn/RKckawJ61vvsDpCom87JgxiYdGwHdOa0ht0vzUWDlfioofFCRU0L+6NGDt6XzbgoJvZkMeRQ==",
+    "files": [
+      {
+        "file": "hammer.min.js",
+        "sha256": "7953631f0e54794d2352a3cfa591c0914d73e14f90141058e3cf16bee7939bcf"
+      },
+      {
+        "file": "hammerjs-LICENSE.txt",
+        "sha256": "4d93df6544df47a49b25add3aff67ff9ff47e4756d85dd0c3e1beba8520ab9f2"
+      }
+    ]
+  },
+  {
+    "package": "chartjs-plugin-zoom",
+    "version": "2.0.1",
+    "role": "browser asset",
+    "source": "https://registry.npmjs.org/chartjs-plugin-zoom/-/chartjs-plugin-zoom-2.0.1.tgz",
+    "integrity": "sha512-ogOmLu6e+Q7E1XWOCOz9YwybMslz9qNfGV2a+qjfmqJYpsw5ZMoRHZBUyW+NGhkpQ5PwwPA/+rikHpBZb7PZuA==",
+    "files": [
+      {
+        "file": "chartjs-plugin-zoom.min.js",
+        "sha256": "503c709802be285c676afe0369bf5f72066d0b0c23929188c3158f35c0327a9c"
+      },
+      {
+        "file": "chartjs-plugin-zoom-LICENSE.txt",
+        "sha256": "faf50ba4a21e0c740c96e9bbce1b862273cfe5dd2cdf200d3271a781094c6ba9"
+      }
+    ]
+  },
+  {
+    "package": "date-fns",
+    "version": "2.29.3",
+    "role": "embedded dependency license snapshot",
+    "source": "https://registry.npmjs.org/date-fns/-/date-fns-2.29.3.tgz",
+    "integrity": "sha512-dDCnyH2WnnKusqvZZ6+jA1O51Ibt8ZMRNkDZdyAyK4YfbDwa/cEmuztzG5pk6hqlp9aSBPYcjOlktquahGwGeA==",
+    "files": [
+      {
+        "file": "date-fns-LICENSE.txt",
+        "sha256": "8d3951c38967b964b1fe259bfd200c2647cc04c858b55a4414e3122a60f1ef4b"
+      }
+    ]
+  },
+  {
+    "package": "@kurkle/color",
+    "version": "0.3.2",
+    "role": "embedded dependency license snapshot",
+    "source": "https://registry.npmjs.org/@kurkle/color/-/color-0.3.2.tgz",
+    "integrity": "sha512-fuscdXJ9G1qb7W8VdHi+IwRqij3lBkosAm4ydQtEmbY58OzHXqQhvlxqEkoz0yssNVn38bcpRWgA9PP+OGoisw==",
+    "files": [
+      {
+        "file": "kurkle-color-LICENSE.txt",
+        "sha256": "2859c50313bad2ba77b081410c477beaf92b60ca13a77a248d89859a6dd6ac81"
+      }
+    ]
+  }
+]

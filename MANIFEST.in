@@ -3,8 +3,10 @@ include requirements.txt
 include openapi.yaml
 include .env.example
 recursive-include app/templates *.html
-recursive-include app/static *.css *.js *.png *.ico
+recursive-include app/static *.css *.js *.png *.ico *.txt *.json
 recursive-include app/fixtures *.json
 global-exclude __pycache__
 global-exclude *.py[cod]
 exclude .env
+
+include tools/vendor_frontend.py

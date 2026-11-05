@@ -53,7 +53,7 @@ async function loadArrays(stepId, pane) {
     try {
       const result = await MTDS.api("/api/explorer/steps/" + stepId + "/arrays/" + yPicker.value + "?" + selection(), { noWheel: true });
       if (current !== requestId) return;
-      if (!window.Chart) throw new Error("The chart library could not load. Check access to cdn.jsdelivr.net.");
+      if (!window.Chart) throw new Error("The local chart library could not load. Check that app/static/vendor was included in the deployment, then refresh.");
       if (chart) chart.destroy();
       const xy = Boolean(result.x_array);
       const points = xy ? result.points.filter(point => point.x !== null && point.y !== null) : result.points;

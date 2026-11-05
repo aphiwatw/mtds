@@ -19,13 +19,10 @@ if exist ".venv\Scripts\activate.bat" (
 REM ---- 2. dependency check -----------------------------------------------------
 python -c "import waitress" >nul 2>&1
 if errorlevel 1 (
-    echo ==^> Installing waitress...
-    pip install waitress
-    if errorlevel 1 (
-        echo ERROR: Failed to install waitress.
-        pause
-        exit /b 1
-    )
+    echo ERROR: Waitress is missing. Install dependencies before starting the service.
+    echo For offline installation, use:
+    echo   python -m pip install --no-index --find-links=wheelhouse -r requirements.txt
+    exit /b 1
 )
 
 REM ---- 3. defaults (0.0.0.0 = reachable from other PCs on the LAN) -------------
