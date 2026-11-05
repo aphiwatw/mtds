@@ -395,8 +395,8 @@ for an editable latest-point count, or **Custom datetime duration** to enter
 Start/End and click **Plot**. Duration mode returns all matching points instead
 of using the point-count input. Family, operation, step, parameter ID, and temperature
 retain measurement context. Wider production charts use a header-driven Oracle
-query plan. Requests enforce `MTDS_EXPLORER_RUN_MAX_DAYS` (31 by default), the
-server row ceiling, and `MTDS_EXPLORER_RUN_TIMEOUT_SECS` (60 seconds by default). Timeout
+query plan. Requests enforce `MTDS_EXPLORER_RUN_MAX_DAYS` (31 by default) and
+the selected timeout (`MTDS_EXPLORER_RUN_TIMEOUT_SECS`, 60 seconds by default). Timeout
 messages offer narrower controls instead of presenting a false empty dataset.
 
 Regression checks: `python -B -m unittest test_filters test_explorer -v`.
@@ -518,4 +518,6 @@ budget and click Plot to retry a slow query without changing the server settings
 The default is `MTDS_EXPLORER_RUN_TIMEOUT_SECS` (60); the selectable maximum is
 `MTDS_EXPLORER_RUN_MAX_TIMEOUT_SECS` (300). Explicit environment settings override
 the defaults. Timeout errors show the selected budget and retry guidance; partial
-results remain labeled. The selection persists while opening other measurements.
+results remain labeled. The selection persists while opening other measurements. Refreshing a chart
+clears the previous plot and statistics, so a failed query cannot leave stale
+results displayed under newly selected filters.

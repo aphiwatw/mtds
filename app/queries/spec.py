@@ -109,7 +109,7 @@ def parse_dt(v):
     if isinstance(v, datetime.date):
         return datetime.datetime(v.year, v.month, v.day)
     s = str(v).strip().replace("T", " ")
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
                 "%Y/%m/%d %H:%M:%S", "%Y/%m/%d"):
         try:
             return datetime.datetime.strptime(s, fmt)

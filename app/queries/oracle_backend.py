@@ -1,8 +1,8 @@
 """Oracle data backend (python-oracledb).
 
-Only loaded when ``MTDS_DATA_BACKEND=oracle``. Every statement is a single
-parameterized ``SELECT`` with a server-side row cap (``FETCH FIRST :n ROWS
-ONLY``) and offset pagination. Column and table names come exclusively from the
+Only loaded when ``MTDS_DATA_BACKEND=oracle``. Queries use parameterized ``SELECT`` statements. Interactive grids are capped;
+run charts page measurements and raw CSV exports fetch in batches without a
+fixed total row cap. Column and table names come exclusively from the
 validated canonical lists in :mod:`app.columns`; user input only ever appears
 as bind values. Custom queries pass through :func:`app.security.validate_select`
 first and are then wrapped in a capped outer SELECT.
@@ -59,17 +59,15 @@ def _norm_dt(v):
     with an explicit TO_DATE mask, avoiding ORA-01861 (reliance on the session's
     implicit NLS date format).
     """
-    if v is None:
+    from .spec import parse_dt
+    if v is None or not str(v).strip():
         return None
-    s = str(v).strip().replace("T", " ")
-    if not s:
-        return None
-    # date only -> midnight
-    if len(s) == 10:
-        s = s + " 00:00:00"
-    elif len(s) == 16:  # YYYY-MM-DD HH:MM
-        s = s + ":00"
-    return s
+    parsed = parse_dt(v)
+    if parsed is None:
+        raise FilterError("Choose a valid date or datetime.")
+    # Oracle DATE columns have second precision; remove fractional seconds
+    # before binding with the matching TO_DATE format mask.
+    return parsed.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _date_expr(bind_name: str) -> str:
@@ -1067,9 +1065,9 @@ class OracleBackend:
         }
 
     def _latest_measurement_rows(self, f, parameter, cap):
-        """Latest N measurements via indexed, bounded batches of test headers.
+        """Measurements via indexed, bounded batches of test headers.
 
-        Visit recent headers in daily windows until N measurements are found.
+        Visit recent headers until the requested count or date boundary is reached.
         Each fetch is bounded; the API reports the configured search horizon.
         """
         import time
@@ -1080,7 +1078,6 @@ class OracleBackend:
         from .spec import parse_dt
         floor, window_end = parse_dt(f["date_from"]), parse_dt(f["date_to"])
         window_start = max(floor, window_end - timedelta(days=1))
-        where, base_binds = self._analytics_where(f, extra_param=parameter)
         batch_size = max(1, min(500, self.cfg.MAX_ROW_CAP))
         columns = ("STARTTIME", "SERIALNUMBER", "VALUEMEAN", "RESULT", "TESTSTATION",
                    "OPERATORID", "UNITS", "SPECMIN", "SPECMAX", "PARTNUMBER",
@@ -1120,7 +1117,7 @@ class OracleBackend:
                 continue
             # Parent headers already enforce family/product/operation/serial
             # and time bounds. Avoid repeating those joined-view predicates.
-            binds = {"remaining": cap - len(rows)} if cap is not None else {}
+            binds = {}
             clauses = ["VALUEMEAN IS NOT NULL"]
             if f.get("parameter_id"):
                 clauses.append("PARAMETERID = :chart_parameter_id")
@@ -1180,79 +1177,38 @@ class OracleBackend:
             tdays = int(getattr(self.cfg, "TREND_LOOKBACK_DAYS", 30) or 0)
             if tdays > 0:
                 ff["_force_lookback_days"] = tdays
-        where, binds = self._analytics_where(ff, extra_param=parameter)
-        b = dict(binds)
-        # Row cap: default to TREND_MAX_POINTS (most recent N). "Show all data"
-        # raises it to TREND_MAX_POINTS_ALL. An explicit `limit` (from the UI)
-        # wins, still clamped to the all-cap and the global row_cap.
-        default_cap = int(getattr(self.cfg, "TREND_MAX_POINTS", 2000) or row_cap)
-        all_cap = int(getattr(self.cfg, "TREND_MAX_POINTS_ALL", 100000) or default_cap)
-        if fetch_all:
-            cap = all_cap
-        elif limit and limit > 0:
-            cap = min(limit, all_cap)
-        else:
-            cap = default_cap
-        cap = min(cap, row_cap if row_cap and row_cap > 0 else cap, all_cap)
         if ff.get("_explorer"):
+            # Explorer's point-count choice is independent of grid row caps.
             cap = None if fetch_all else limit
-        b["rowcap"] = cap
+        else:
+            default_cap = int(getattr(self.cfg, "TREND_MAX_POINTS", 2000) or row_cap)
+            all_cap = int(getattr(self.cfg, "TREND_MAX_POINTS_ALL", 100000) or default_cap)
+            if fetch_all:
+                cap = all_cap
+            elif limit and limit > 0:
+                cap = min(limit, all_cap)
+            else:
+                cap = default_cap
+            cap = min(cap, row_cap if row_cap and row_cap > 0 else cap, all_cap)
 
-        # PERFORMANCE NOTES
-        # ─────────────────
-        # • ORDER BY STARTTIME DESC fetches the MOST RECENT `cap` rows. With an
-        #   index on (PARAMETERNAME, STARTTIME) — or STARTTIME — Oracle uses a
-        #   descending index range scan + STOPKEY, reading ~cap rows instead of
-        #   every match. If your schema has NO such index, the sort can be slow
-        #   on a cold cache; set MTDS_TREND_ORDER_BY_TIME=0 to skip it.
-        # • FIRST_ROWS(cap) hints fast first-row retrieval (index range scan)
-        #   over best full-set throughput — the usual reason a query is instant
-        #   in SQL Developer (which fetches a screenful) but slow when the app
-        #   pulls the whole set.
-        # • The first call is typically far slower than later identical calls
-        #   purely due to Oracle cold buffer cache + hard parse; the pool is
-        #   warmed at startup to remove the connection-setup part of that.
-        hint = ""
-        if bool(getattr(self.cfg, "TREND_USE_FIRST_ROWS_HINT", True)):
-            hint = f"/*+ FIRST_ROWS({cap}) */ "
-        order_by = ""
-        if bool(getattr(self.cfg, "TREND_ORDER_BY_TIME", True)):
-            order_by = "ORDER BY STARTTIME DESC "
-        sql = (f"SELECT {hint}STARTTIME, SERIALNUMBER, VALUEMEAN, RESULT, "
-               f"TESTSTATION, OPERATORID, UNITS, SPECMIN, SPECMAX, "
-               f"PARTNUMBER, OPERATIONNAME, OPERATIONSTEPNAME "
-               f"FROM {view}{where} "
-               f"{order_by}"
-               f"FETCH FIRST :rowcap ROWS ONLY")
-        # Keep the selective view query separate from the bounded outer fetch.
-        # This avoids optimizer merging that caused broad scans in Explorer.
-        sql = (f"SELECT /*+ NO_MERGE(series_rows) FIRST_ROWS({cap}) */ * FROM ("
-               f"SELECT STARTTIME, SERIALNUMBER, VALUEMEAN, RESULT, TESTSTATION, "
-               f"OPERATORID, UNITS, SPECMIN, SPECMAX, PARTNUMBER, OPERATIONNAME, OPERATIONSTEPNAME "
-               f"FROM {view}{where} {order_by}) series_rows FETCH FIRST :rowcap ROWS ONLY")
-        if ff.get("_explorer") and not ff.get("serial"):
-            # Start with the selective header window, then indexed measurement
-            # lookups. Scanning the joined measurement view first timed out even
-            # with a small output cap; the header-driven plan is bounded by date.
-            header_filters = {key: ff.get(key) for key in
-                              ("family", "part", "operation", "date_from", "date_to")}
-            header_where, header_binds = self._analytics_where(header_filters)
-            b.update(header_binds)
-            columns = ("STARTTIME", "SERIALNUMBER", "VALUEMEAN", "RESULT", "TESTSTATION",
-                       "OPERATORID", "UNITS", "SPECMIN", "SPECMAX", "PARTNUMBER",
-                       "OPERATIONNAME", "OPERATIONSTEPNAME")
-            sql = (f"SELECT /*+ LEADING(h m) USE_NL(m) PUSH_PRED(m) NO_MERGE(h) NO_MERGE(m) FIRST_ROWS({cap}) */ "
-                   + ", ".join("m." + col for col in columns)
-                   + f" FROM (SELECT TESTHEADERID FROM {self._header_view()}{header_where} ORDER BY STARTTIME DESC) h "
-                   + f"JOIN (SELECT TESTHEADERID, {', '.join(columns)} FROM {view}{where}) m "
-                   + "ON m.TESTHEADERID = h.TESTHEADERID ORDER BY m.STARTTIME DESC "
-                   + "FETCH FIRST :rowcap ROWS ONLY")
+        # Explorer always uses the paged header/measurement path. Build the
+        # legacy direct-query SQL only for callers that actually execute it.
+        paged = bool(ff.get("_latest") or ff.get("_explorer"))
+        if not paged:
+            where, b = self._analytics_where(ff, extra_param=parameter)
+            b["rowcap"] = cap
+            order_by = "ORDER BY STARTTIME DESC " if getattr(self.cfg, "TREND_ORDER_BY_TIME", True) else ""
+            first_rows = f" FIRST_ROWS({cap})" if getattr(self.cfg, "TREND_USE_FIRST_ROWS_HINT", True) else ""
+            sql = (f"SELECT /*+ NO_MERGE(series_rows){first_rows} */ * FROM ("
+                   "SELECT STARTTIME, SERIALNUMBER, VALUEMEAN, RESULT, TESTSTATION, "
+                   "OPERATORID, UNITS, SPECMIN, SPECMAX, PARTNUMBER, OPERATIONNAME, OPERATIONSTEPNAME "
+                   f"FROM {view}{where} {order_by}) series_rows FETCH FIRST :rowcap ROWS ONLY")
         # Allow a longer per-statement timeout for the trend plot if configured.
         trend_to = int(getattr(self.cfg, "TREND_QUERY_TIMEOUT_SECS", 0) or 0)
         t0 = _time.time()
         partial = False
         try:
-            if ff.get("_latest") or ff.get("_explorer"):
+            if paged:
                 rows = self._latest_measurement_rows(ff, parameter, cap)
             else:
                 _, rows = self._run(sql, b, timeout_secs=(ff.get("_timeout_secs") or trend_to or None))

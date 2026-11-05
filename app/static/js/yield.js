@@ -9,10 +9,14 @@ function mkChart(id, type, data, options) {
   if (charts[id]) charts[id].destroy();
   charts[id] = new Chart(document.getElementById(id), { type, data, options: Object.assign({ responsive: true, maintainAspectRatio: false }, options || {}) });
 }
+function clearYieldChart(id) {
+  if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+}
 async function loadMatrix(base = appliedYieldFilters || filters()) {
   if (!base) return;
   const request = ++yieldRequests.matrix, selectedGroup = group;
   matrixSnapshot = null; document.getElementById("matrixCsv").disabled = true;
+  document.getElementById("heat").textContent = "Loading yield matrix...";
   let data;
   try { data = await MTDS.api("/api/yield/matrix?" + MTDS.qs(Object.assign({}, base, { group: selectedGroup }))); }
   catch (error) { if (request === yieldRequests.matrix) { document.getElementById("heat").textContent = error.message; MTDS.toast(error.message, true); } return; }
@@ -37,6 +41,7 @@ async function loadPareto(base = appliedYieldFilters || filters()) {
   if (!base) return;
   const request = ++yieldRequests.pareto, selectedBy = paretoBy;
   paretoSnapshot = null; document.getElementById("paretoCsv").disabled = true;
+  clearYieldChart("pareto");
   let data;
   try { data = await MTDS.api("/api/yield/pareto?" + MTDS.qs(Object.assign({}, base, { by: selectedBy }))); }
   catch (error) { if (request === yieldRequests.pareto) MTDS.toast(error.message, true); return; }
@@ -53,6 +58,7 @@ async function loadFPY(base = appliedYieldFilters || filters()) {
   if (!base) return;
   const request = ++yieldRequests.fpy;
   fpySnapshot = null; document.getElementById("fpyCsv").disabled = true;
+  clearYieldChart("fpy");
   let data;
   try { data = await MTDS.api("/api/dashboard?" + MTDS.qs(base)); }
   catch (error) { if (request === yieldRequests.fpy) MTDS.toast(error.message, true); return; }
@@ -68,6 +74,7 @@ async function loadFPY(base = appliedYieldFilters || filters()) {
 function loadAll() {
   const base = filters(); if (!base) return;
   appliedYieldFilters = Object.assign({}, base);
+  document.getElementById("yieldExportNote").textContent = "Raw run exports include all rows for the applied family, part number and period.";
   document.getElementById("yieldRawCsv").disabled = false;
   loadMatrix(base); loadPareto(base); loadFPY(base);
 }

@@ -546,6 +546,9 @@ async function runParamChart() {
   _runAbort = new AbortController();
 
   _runExport = null;
+  if (_runChart) { _runChart.destroy(); _runChart = null; }
+  document.getElementById("runStatRow").innerHTML = "";
+  document.getElementById("runSigmaNote").textContent = "";
   document.getElementById("run_export_csv").disabled = true;
   document.getElementById("run_export_png").disabled = true;
   const myReq = ++_runReq;

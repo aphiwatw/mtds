@@ -16,6 +16,33 @@ class FilterTests(unittest.TestCase):
         with patch("app.queries.fixture_backend._load", side_effect=lambda name: rows if name == "testheader" else []):
             return FixtureBackend(Config)
 
+    def test_fractional_datetimes_normalize_for_oracle_date_columns(self):
+        import datetime
+        from app.queries.oracle_backend import _norm_dt
+        from app.queries.spec import parse_dt, FilterError
+        value = "2026-11-02T10:20:30.123456"
+        self.assertEqual(parse_dt(value).microsecond, 123456)
+        self.assertEqual(_norm_dt(value), "2026-11-02 10:20:30")
+        self.assertEqual(_norm_dt(datetime.datetime(2026,11,2,10,20,30,123456)), "2026-11-02 10:20:30")
+        self.assertEqual(_norm_dt("2026-11-02"), "2026-11-02 00:00:00")
+        self.assertEqual(_norm_dt("2026-11-02T10:20"), "2026-11-02 10:20:00")
+        with self.assertRaises(FilterError):
+            _norm_dt("invalid datetime")
+
+    def test_direct_measurement_query_respects_optimizer_hint_setting(self):
+        class NoHintConfig(Config):
+            TREND_USE_FIRST_ROWS_HINT = False
+        backend = object.__new__(OracleBackend)
+        backend.cfg, backend.schema = NoHintConfig, ""
+        with patch.object(backend, "_run", return_value=([], [])) as run:
+            result = backend.param_series(dict(family="S32", date_from="2026-11-02T10:20:30.123456"), "VALUE", 5000, limit=25)
+        sql, binds = run.call_args.args
+        self.assertIn("NO_MERGE(series_rows)", sql)
+        self.assertNotIn("FIRST_ROWS", sql)
+        self.assertEqual(binds["date_from"], "2026-11-02 10:20:30")
+        self.assertEqual(binds["rowcap"], 25)
+        self.assertEqual(result["n"], 0)
+
     def test_fixture_scope_and_exports(self):
         backend = self.backend()
         spec = QuerySpec(table_key="testheader")

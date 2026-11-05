@@ -28,5 +28,10 @@ function element(){return {value:'',textContent:'',innerHTML:'',disabled:false,e
  assert.equal(rawQuery.get('part'),'22155421');assert.equal(rawQuery.get('family'),'S32');
  assert.equal(rawQuery.get('date_from'),dataFilters.date_from);
  assert(!rawQuery.has('limit'));assert(element!==undefined);
+ yctx.MTDS.api=async()=>{throw new Error('Refresh failed');};
+ vm.runInContext('loadAll()',yctx);await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(vm.runInContext('Object.keys(charts).length',yctx),0,'Failed Yield refresh must clear old charts');
+ assert.equal(el('matrixCsv').disabled,true);assert.equal(el('paretoCsv').disabled,true);assert.equal(el('fpyCsv').disabled,true);
+ assert.equal(el('heat').textContent,'Refresh failed');
  console.log('Array X/Y scatter selection and paired CSV, Yield matrix/pareto/final-yield CSV snapshots passed.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
