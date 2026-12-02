@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Binning Yield{% endblock %}
+{% block heading %}Binning Yield{% endblock %}
+{% block subheading %}Unique serial yield, JDE product pass rates, and serial-level results{% endblock %}
+
+{% block content %}
+<div class="filterbar binning-filters">
+  <label class="field">Product line<select id="binFamily"></select></label>
+  <label class="field">Date mode<select id="binDateMode"><option value="day">Single day</option><option value="range">Date range</option></select></label>
+  <label class="field" id="binDayField">Date<input type="date" id="binDay"></label>
+  <label class="field" id="binFromField" style="display:none">From<input type="date" id="binFrom"></label>
+  <label class="field" id="binToField" style="display:none">To<input type="date" id="binTo"></label>
+  <label class="field bin-serial-field">Serial number(s)<textarea id="binSerials" rows="1" placeholder="Paste serials separated by commas or new lines" autocomplete="off"></textarea></label>
+  <label class="field">Result<select id="binStatus"><option value="ALL">All results</option><option value="PASS">Pass</option><option value="FAIL">Fail</option></select></label>
+  <button class="btn btn-primary" id="binApply" type="button">Apply</button>
+  <button class="btn" id="binExport" type="button" disabled>Export CSV</button>
+</div>
+
+<div class="hint binning-note" id="binNote">Each serial number counts once in the selected date scope. A serial passes when at least one JDE product result passes. Product rates count each serial once per JDE product. Unresolved serials are excluded from the yield denominator. The result filter applies to the detail table and export.</div>
+<div class="hint" id="binState" style="margin:-8px 0 14px">Choose a product line, set dates and click Apply to query binning data.</div>
+
+<div class="grid grid-3 binning-kpis" id="binKpis">
+  <div class="kpi"><div class="kpi-label">Unique serial numbers</div><div class="kpi-value" id="binEvents">—</div></div>
+  <div class="kpi"><div class="kpi-label">At least one JDE pass</div><div class="kpi-value" id="binPassed">—</div><div class="kpi-sub" id="binDenominator"></div></div>
+  <div class="kpi"><div class="kpi-label">Yield</div><div class="kpi-value" id="binYield">—</div><div class="kpi-sub">Passing serials / completed serials</div></div>
+</div>
+<div class="hint" id="binIncomplete" style="margin:8px 0 16px"></div>
+
+<div class="grid grid-2 binning-charts">
+  <div class="card"><div class="card-head"><h3>Yield by day</h3></div><div class="card-body bin-chart-wrap"><canvas id="binDaily" aria-label="Daily binning yield"></canvas></div></div>
+  <div class="card"><div class="card-head"><h3>Pass rate by JDE product</h3><button class="btn" id="binProductsCsv" type="button" disabled>CSV</button><button class="btn" id="binProductsPng" type="button" disabled>PNG</button></div><div class="card-body bin-chart-wrap"><canvas id="binProducts" aria-label="Pass rate by JDE product"></canvas></div></div>
+</div>
+
+<div class="card binning-records">
+  <div class="card-head"><h3>Binning results</h3><label class="field binning-table-search">Search loaded results<input id="binTableSearch" type="search" placeholder="Serial, JDE product, result or rule" disabled></label><span class="hint" id="binRecordMeta"></span></div>
+  <div class="card-body" id="binRecordHost"><div class="hint">Choose a date and click Apply.</div></div>
+</div>
+<script id="binning-config" type="application/json">{{ {"families": config.PRODUCT_FAMILIES, "row_cap": config.MAX_ROW_CAP}|tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/binning.js') }}"></script>
+{% endblock %}

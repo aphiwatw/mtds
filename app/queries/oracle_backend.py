@@ -397,6 +397,195 @@ class OracleBackend:
             timeout_secs=self.cfg.EXPLORER_RUN_TIMEOUT_SECS)
         return rows
 
+    # -- automatic binning ------------------------------------------------
+    def _binning_where(self, alias, filters, prefix):
+        families = [filters["family"]] if filters.get("family") else list(self.cfg.PRODUCT_FAMILIES)
+        binds = {f"{prefix}_family_{i}": value for i, value in enumerate(families)}
+        clauses = [f"{alias}.PRODUCT_LINE IN (" + ", ".join(f":{key}" for key in binds) + ")"]
+        if filters.get("date_from"):
+            binds[f"{prefix}_from"] = filters["date_from"] + " 00:00:00"
+            clauses.append(f"{alias}.BINH_BIN_DATETIME >= TO_DATE(:{prefix}_from, 'YYYY-MM-DD HH24:MI:SS')")
+        if filters.get("date_to"):
+            binds[f"{prefix}_to"] = filters["date_to"] + " 00:00:00"
+            clauses.append(f"{alias}.BINH_BIN_DATETIME < TO_DATE(:{prefix}_to, 'YYYY-MM-DD HH24:MI:SS') + 1")
+        if filters.get("serials"):
+            names = []
+            for i, serial in enumerate(filters["serials"]):
+                key = f"{prefix}_serial_{i}"
+                names.append(f":{key}")
+                binds[key] = serial.upper()
+            clauses.append(f"UPPER(TRIM({alias}.SERIAL_NO)) IN (" + ", ".join(names) + ")")
+        return " WHERE " + " AND ".join(clauses), binds
+
+    def _binning_table(self, name):
+        return _qualified(name, getattr(self.cfg, "BINNING_SCHEMA", "BINNING"))
+
+    def binning_dashboard(self, filters, row_cap):
+        from ..binning import RECORD_COLUMNS
+        hwhere, hbinds = self._binning_where("h", filters, "bh")
+        swhere, sbinds = self._binning_where("s", filters, "bs")
+        header = self._binning_table("DB_AUTO_BIN_HEADER")
+        summary = self._binning_table("DB_AUTO_BIN_SUMMARY")
+        flags = """MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('PASS','P') THEN 1 ELSE 0 END) HAS_PASS,
+                   MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('FAIL','F') THEN 1 ELSE 0 END) HAS_FAIL"""
+        event_ctes = f"""
+            WITH event_products AS (
+              SELECT h.PRODUCT_LINE, h.VERSION, h.SERIAL_NO, h.BIN_SEQ_NO, h.BINH_BIN_DATETIME,
+                     {flags}
+              FROM {header} h{hwhere}
+              GROUP BY h.PRODUCT_LINE, h.VERSION, h.SERIAL_NO, h.BIN_SEQ_NO, h.BINH_BIN_DATETIME
+            ), summary_events AS (
+              SELECT DISTINCT s.PRODUCT_LINE, s.VERSION, s.SERIAL_NO, s.BIN_SEQ_NO, s.BINH_BIN_DATETIME
+              FROM {summary} s{swhere}
+            ), event_flags AS (
+              SELECT se.PRODUCT_LINE, se.SERIAL_NO, se.BINH_BIN_DATETIME,
+                     NVL(ep.HAS_PASS, 0) HAS_PASS, NVL(ep.HAS_FAIL, 0) HAS_FAIL
+              FROM summary_events se LEFT JOIN event_products ep
+                ON ep.PRODUCT_LINE = se.PRODUCT_LINE AND ep.VERSION = se.VERSION
+               AND ep.SERIAL_NO = se.SERIAL_NO AND ep.BIN_SEQ_NO = se.BIN_SEQ_NO
+               AND ep.BINH_BIN_DATETIME = se.BINH_BIN_DATETIME
+            )
+        """
+        combined_binds = {**hbinds, **sbinds}
+        daily_sql = event_ctes + """
+            , serial_daily AS (
+              SELECT TRUNC(BINH_BIN_DATETIME) BIN_DAY, PRODUCT_LINE, SERIAL_NO,
+                     MAX(HAS_PASS) HAS_PASS, MAX(HAS_FAIL) HAS_FAIL
+              FROM event_flags GROUP BY TRUNC(BINH_BIN_DATETIME), PRODUCT_LINE, SERIAL_NO
+            )
+            SELECT BIN_DAY, COUNT(*) SERIALS,
+                   SUM(CASE WHEN HAS_PASS = 1 OR HAS_FAIL = 1 THEN 1 ELSE 0 END) COMPLETED_SERIALS,
+                   SUM(HAS_PASS) PASSED_SERIALS,
+                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 THEN 1 ELSE 0 END) UNRESOLVED_SERIALS
+            FROM serial_daily GROUP BY BIN_DAY ORDER BY BIN_DAY
+        """
+        _, daily_rows = self._run(daily_sql, combined_binds)
+        daily = []
+        for row in daily_rows:
+            serials = row["SERIALS"] or 0
+            completed = row["COMPLETED_SERIALS"] or 0
+            passed = row["PASSED_SERIALS"] or 0
+            day = row["BIN_DAY"]
+            daily.append({"day": day.strftime("%Y-%m-%d") if hasattr(day, "strftime") else str(day)[:10],
+                          "serials": serials, "completed_serials": completed, "passed_serials": passed,
+                          "unresolved_serials": row["UNRESOLVED_SERIALS"] or 0,
+                          "yield": round(100 * passed / completed, 1) if completed else None})
+
+        totals_sql = event_ctes + """
+            , serial_flags AS (
+              SELECT PRODUCT_LINE, SERIAL_NO, MAX(HAS_PASS) HAS_PASS, MAX(HAS_FAIL) HAS_FAIL
+              FROM event_flags GROUP BY PRODUCT_LINE, SERIAL_NO
+            )
+            SELECT COUNT(*) SERIALS,
+                   SUM(CASE WHEN HAS_PASS = 1 OR HAS_FAIL = 1 THEN 1 ELSE 0 END) COMPLETED_SERIALS,
+                   SUM(HAS_PASS) PASSED_SERIALS,
+                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 THEN 1 ELSE 0 END) UNRESOLVED_SERIALS
+            FROM serial_flags
+        """
+        _, total_rows = self._run(totals_sql, combined_binds)
+        total_row = total_rows[0] if total_rows else {}
+        totals = {"serials": total_row.get("SERIALS") or 0,
+                  "completed_serials": total_row.get("COMPLETED_SERIALS") or 0,
+                  "passed_serials": total_row.get("PASSED_SERIALS") or 0,
+                  "unresolved_serials": total_row.get("UNRESOLVED_SERIALS") or 0}
+        totals["yield"] = round(100 * totals["passed_serials"] / totals["completed_serials"], 1) if totals["completed_serials"] else None
+
+        product_sql = f"""
+            WITH product_serial AS (
+              SELECT h.PRODUCT_LINE, h.SERIAL_NO, h.JDE_PRODUCT_ID,
+                     MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('PASS','P') THEN 1 ELSE 0 END) HAS_PASS,
+                     MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('FAIL','F') THEN 1 ELSE 0 END) HAS_FAIL,
+                     MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('INCOMPLETE DATA','INCOMPLETE','D') THEN 1 ELSE 0 END) HAS_INCOMPLETE
+              FROM {header} h{hwhere}
+              GROUP BY h.PRODUCT_LINE, h.SERIAL_NO, h.JDE_PRODUCT_ID
+            )
+            SELECT JDE_PRODUCT_ID,
+                   SUM(CASE WHEN HAS_PASS = 1 THEN 1 ELSE 0 END) PASS_COUNT,
+                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 1 THEN 1 ELSE 0 END) FAIL_COUNT,
+                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 AND HAS_INCOMPLETE = 1 THEN 1 ELSE 0 END) INCOMPLETE_COUNT
+            FROM product_serial GROUP BY JDE_PRODUCT_ID ORDER BY JDE_PRODUCT_ID
+        """
+        _, product_rows = self._run(product_sql, hbinds)
+        products = []
+        for row in product_rows:
+            passed, failed = row["PASS_COUNT"] or 0, row["FAIL_COUNT"] or 0
+            resolved = passed + failed
+            products.append({"jde_product_id": row["JDE_PRODUCT_ID"], "pass_count": passed,
+                             "fail_count": failed, "incomplete_count": row["INCOMPLETE_COUNT"] or 0,
+                             "resolved_count": resolved,
+                             "pass_rate": round(100 * passed / resolved, 1) if resolved else None})
+        records, capped = self._binning_records(filters, row_cap + 1)
+        return {"summary": totals, "daily": daily, "products": products,
+                "records": records[:row_cap], "capped": capped, "row_cap": row_cap,
+                "columns": RECORD_COLUMNS}
+
+    def _binning_records(self, filters, limit=None):
+        columns = ["PRODUCT_LINE", "VERSION", "LOT_NO", "SERIAL_NO", "JDE_PRODUCT_ID",
+                   "BINH_BIN_DATETIME", "BINH_STATUS", "BIN_RULE", "BATCHSEQ", "BIN_SEQ_NO"]
+        where, binds = self._binning_where("h", filters, "br")
+        history_where, history_binds = self._binning_where("his", filters, "brh")
+        status = filters.get("status")
+        if status in ("PASS", "FAIL"):
+            where += " AND UPPER(TRIM(h.BINH_STATUS)) IN (:br_status_long, :br_status_short)"
+            binds.update(br_status_long=status, br_status_short=status[0])
+        binds.update(history_binds)
+        history = self._binning_table("DB_AUTO_BIN_HISTORY")
+        history_join = f"""LEFT JOIN (
+            SELECT his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
+                   his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID, MAX(his.BIN_RULE) BIN_RULE
+            FROM {history} his{history_where}
+            GROUP BY his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
+                     his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID
+        ) hist ON hist.PRODUCT_LINE = h.PRODUCT_LINE AND hist.VERSION = h.VERSION
+          AND hist.SERIAL_NO = h.SERIAL_NO AND hist.BIN_SEQ_NO = h.BIN_SEQ_NO
+          AND hist.BINH_BIN_DATETIME = h.BINH_BIN_DATETIME AND hist.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID"""
+        select = ["h.PRODUCT_LINE", "h.VERSION", "h.LOT_NO", "h.SERIAL_NO", "h.JDE_PRODUCT_ID",
+                  "h.BINH_BIN_DATETIME", "h.BINH_STATUS", "NVL(h.RULE_DESC, hist.BIN_RULE) BIN_RULE",
+                  "h.BATCHSEQ", "h.BIN_SEQ_NO"]
+        sql = f"SELECT {', '.join(select)} FROM {self._binning_table('DB_AUTO_BIN_HEADER')} h {history_join}{where} ORDER BY h.BINH_BIN_DATETIME DESC, h.SERIAL_NO, h.JDE_PRODUCT_ID"
+        if limit is not None:
+            binds["br_cap"] = limit
+            sql += " FETCH FIRST :br_cap ROWS ONLY"
+        _, rows = self._run(sql, binds)
+        return rows, bool(limit is not None and len(rows) >= limit)
+
+    def iter_binning_records(self, filters, batch_size=1000):
+        columns = ["PRODUCT_LINE", "VERSION", "LOT_NO", "SERIAL_NO", "JDE_PRODUCT_ID",
+                   "BINH_BIN_DATETIME", "BINH_STATUS", "BIN_RULE", "BATCHSEQ", "BIN_SEQ_NO"]
+        where, binds = self._binning_where("h", filters, "be")
+        history_where, history_binds = self._binning_where("his", filters, "beh")
+        status = filters.get("status")
+        if status in ("PASS", "FAIL"):
+            where += " AND UPPER(TRIM(h.BINH_STATUS)) IN (:be_status_long, :be_status_short)"
+            binds.update(be_status_long=status, be_status_short=status[0])
+        binds.update(history_binds)
+        history = self._binning_table("DB_AUTO_BIN_HISTORY")
+        history_join = f"""LEFT JOIN (
+            SELECT his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
+                   his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID, MAX(his.BIN_RULE) BIN_RULE
+            FROM {history} his{history_where}
+            GROUP BY his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
+                     his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID
+        ) hist ON hist.PRODUCT_LINE = h.PRODUCT_LINE AND hist.VERSION = h.VERSION
+          AND hist.SERIAL_NO = h.SERIAL_NO AND hist.BIN_SEQ_NO = h.BIN_SEQ_NO
+          AND hist.BINH_BIN_DATETIME = h.BINH_BIN_DATETIME AND hist.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID"""
+        select = ["h.PRODUCT_LINE", "h.VERSION", "h.LOT_NO", "h.SERIAL_NO", "h.JDE_PRODUCT_ID",
+                  "h.BINH_BIN_DATETIME", "h.BINH_STATUS", "NVL(h.RULE_DESC, hist.BIN_RULE) BIN_RULE",
+                  "h.BATCHSEQ", "h.BIN_SEQ_NO"]
+        sql = f"SELECT {', '.join(select)} FROM {self._binning_table('DB_AUTO_BIN_HEADER')} h {history_join}{where} ORDER BY h.BINH_BIN_DATETIME DESC, h.SERIAL_NO, h.JDE_PRODUCT_ID"
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.arraysize = batch_size
+                cursor.prefetchrows = batch_size
+                cursor.execute(sql, binds)
+                names = [column[0] for column in cursor.description]
+                while True:
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    for values in batch:
+                        yield dict(zip(names, self._clean_row(values)))
+
     # -- custom query ------------------------------------------------------
     def run_custom(self, raw_sql: str, binds: dict, row_cap: int, timeout_secs=None) -> dict:
         from ..security import named_bind_names, QueryExecutionError

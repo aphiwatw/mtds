@@ -57,6 +57,8 @@ def create_app(config_object: type = Config) -> Flask:
 
     from .explorer import register_explorer_routes
     register_explorer_routes(app, backend, cfg, require_auth)
+    from .binning import register_binning_routes
+    register_binning_routes(app, backend, cfg, require_auth)
     from .custom_query import register_custom_query_routes
     register_custom_query_routes(app, backend, cfg, require_auth)
 
@@ -174,6 +176,11 @@ def create_app(config_object: type = Config) -> Flask:
     @require_auth
     def page_yield():
         return render_template("yield.html", page="yield")
+
+    @app.route("/binning")
+    @require_auth
+    def page_binning():
+        return render_template("binning.html", page="binning")
 
     @app.route("/query")
     @require_auth

@@ -32,6 +32,33 @@ class FixtureBackend:
         self.cfg = cfg
         self._data = {k: _load(k) for k in TABLES}
         self._diodes = _load("staging_diode")
+        # Small, deterministic fixture rows let the dashboard run without an
+        # Oracle connection. Production queries use BINNING.DB_AUTO_BIN_*.
+        self._binning_summary = []
+        self._binning_header = []
+        fixture_events = [
+            ("H10-BIN001", 1, "2026-12-01 08:00:00"),
+            ("H10-BIN002", 1, "2026-12-01 08:15:00"),
+            ("H10-BIN003", 2, "2026-12-01 08:30:00"),
+            ("H10-BIN004", 1, "2026-12-01 08:45:00"),
+        ]
+        fixture_status = {
+            "H10-0202-150": ["Pass", "Pass", "Fail", "Pass"],
+            "H10-7403-100": ["Pass", "Fail", "Fail", "Pass"],
+            "H10-7403-250": ["Fail", "Pass", "Fail", "Pass"],
+            "H10-7405-150": ["Fail", "Fail", "Fail", "Fail"],
+        }
+        for event_index, (serial, sequence, stamp) in enumerate(fixture_events):
+            self._binning_summary.append({"PRODUCT_LINE": "H10", "VERSION": 13,
+                "LOT_NO": serial, "SERIAL_NO": serial, "BIN_SEQ_NO": sequence,
+                "BINH_BIN_DATETIME": stamp})
+            for product, statuses in fixture_status.items():
+                status = statuses[event_index]
+                self._binning_header.append({"PRODUCT_LINE": "H10", "VERSION": 13,
+                    "LOT_NO": serial, "SERIAL_NO": serial, "JDE_PRODUCT_ID": product,
+                    "BINH_BIN_DATETIME": stamp, "BINH_STATUS": status,
+                    "BIN_RULE": "Sample binning rule failed" if status == "Fail" else None,
+                    "BATCHSEQ": sequence, "BIN_SEQ_NO": sequence})
         # Apply the configured scope once so all fixture query paths agree.
         from ..config import Config
         self.allowed_families = tuple(getattr(cfg, "PRODUCT_FAMILIES", Config.PRODUCT_FAMILIES))
@@ -665,6 +692,98 @@ class FixtureBackend:
             if len(rows) >= limit:
                 break
         return rows
+
+    # -- automatic binning ------------------------------------------------
+    def _binning_matches(self, row, filters):
+        if row.get("PRODUCT_LINE") not in self.allowed_families:
+            return False
+        if filters.get("family") and row.get("PRODUCT_LINE") != filters["family"]:
+            return False
+        stamp = parse_dt(row.get("BINH_BIN_DATETIME"))
+        if not stamp or not (filters["date_from"] <= stamp.date().isoformat() <= filters["date_to"]):
+            return False
+        serials = filters.get("serials") or []
+        return not serials or str(row.get("SERIAL_NO") or "").strip().upper() in serials
+
+    def _binning_status_matches(self, row, status):
+        if status not in ("PASS", "FAIL"):
+            return True
+        value = str(row.get("BINH_STATUS") or "").strip().upper()
+        return value in (("PASS", "P") if status == "PASS" else ("FAIL", "F"))
+
+    def binning_dashboard(self, filters, row_cap):
+        from ..binning import RECORD_COLUMNS
+        events = [row for row in self._binning_summary if self._binning_matches(row, filters)]
+        header = [row for row in self._binning_header if self._binning_matches(row, filters)]
+        by_event = defaultdict(list)
+        for row in header:
+            key = (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("SERIAL_NO"),
+                   row.get("BIN_SEQ_NO"), row.get("BINH_BIN_DATETIME"))
+            by_event[key].append(row)
+        by_day = defaultdict(set)
+        by_serial = defaultdict(set)
+        for event in events:
+            key = (event.get("PRODUCT_LINE"), event.get("VERSION"), event.get("SERIAL_NO"),
+                   event.get("BIN_SEQ_NO"), event.get("BINH_BIN_DATETIME"))
+            matches = by_event.get(key, [])
+            statuses = {str(row.get("BINH_STATUS") or "").strip().upper() for row in matches}
+            day = parse_dt(event.get("BINH_BIN_DATETIME")).date().isoformat()
+            serial_key = (event.get("PRODUCT_LINE"), event.get("SERIAL_NO"))
+            by_day[(day, *serial_key)].update(statuses)
+            by_serial[serial_key].update(statuses)
+
+        daily = []
+        daily_statuses = defaultdict(list)
+        for (day, _family, _serial), statuses in by_day.items():
+            daily_statuses[day].append(statuses)
+        for day, groups in sorted(daily_statuses.items()):
+            passed = sum(bool(statuses & {"PASS", "P"}) for statuses in groups)
+            completed = sum(bool(statuses & {"PASS", "P", "FAIL", "F"}) for statuses in groups)
+            daily.append({"day": day, "serials": len(groups), "passed_serials": passed,
+                          "completed_serials": completed,
+                          "unresolved_serials": len(groups) - completed,
+                          "yield": round(100 * passed / completed, 1) if completed else None})
+        passed = sum(bool(statuses & {"PASS", "P"}) for statuses in by_serial.values())
+        completed = sum(bool(statuses & {"PASS", "P", "FAIL", "F"}) for statuses in by_serial.values())
+        totals = {"serials": len(by_serial), "passed_serials": passed,
+                  "completed_serials": completed, "unresolved_serials": len(by_serial) - completed}
+        totals["yield"] = round(100 * passed / completed, 1) if completed else None
+
+        product_statuses = defaultdict(set)
+        for row in header:
+            status = str(row.get("BINH_STATUS") or "").strip().upper()
+            key = (row.get("PRODUCT_LINE"), row.get("SERIAL_NO"), row.get("JDE_PRODUCT_ID"))
+            product_statuses[key].add(status)
+        product_counts = defaultdict(lambda: {"pass_count": 0, "fail_count": 0, "incomplete_count": 0})
+        for (_family, _serial, product), statuses in product_statuses.items():
+            counts = product_counts[product]
+            if statuses & {"PASS", "P"}:
+                counts["pass_count"] += 1
+            elif statuses & {"FAIL", "F"}:
+                counts["fail_count"] += 1
+            elif statuses & {"INCOMPLETE DATA", "INCOMPLETE", "D"}:
+                counts["incomplete_count"] += 1
+        products = []
+        for product, counts in sorted(product_counts.items(), key=lambda item: str(item[0] or "")):
+            resolved = counts["pass_count"] + counts["fail_count"]
+            products.append({"jde_product_id": product, **counts, "resolved_count": resolved,
+                "pass_rate": round(100 * counts["pass_count"] / resolved, 1) if resolved else None})
+        records = [dict((column, row.get(column)) for column in RECORD_COLUMNS)
+                   for row in header if self._binning_status_matches(row, filters.get("status", "ALL"))]
+        records.sort(key=lambda row: (str(row.get("BINH_BIN_DATETIME") or ""),
+                                      str(row.get("SERIAL_NO") or ""), str(row.get("JDE_PRODUCT_ID") or "")), reverse=True)
+        return {"summary": totals, "daily": daily, "products": products,
+                "records": records[:row_cap], "capped": len(records) > row_cap,
+                "row_cap": row_cap, "columns": RECORD_COLUMNS}
+
+    def iter_binning_records(self, filters):
+        from ..binning import RECORD_COLUMNS
+        rows = [dict((column, row.get(column)) for column in RECORD_COLUMNS)
+                for row in self._binning_header if self._binning_matches(row, filters)
+                and self._binning_status_matches(row, filters.get("status", "ALL"))]
+        rows.sort(key=lambda row: (str(row.get("BINH_BIN_DATETIME") or ""),
+                                  str(row.get("SERIAL_NO") or ""), str(row.get("JDE_PRODUCT_ID") or "")), reverse=True)
+        return iter(rows)
 
     # -- custom query (demo) ----------------------------------------------
     def run_custom(self, raw_sql: str, binds: dict, row_cap: int, timeout_secs=None) -> dict:

@@ -58,6 +58,8 @@ class Config:
     ORACLE_SERVICE = os.environ.get("MTDS_ORACLE_SERVICE", "")
     # Optional schema/owner prefix for the views, e.g. "TDS".
     ORACLE_SCHEMA = os.environ.get("MTDS_ORACLE_SCHEMA", "")
+    # Owner for the automatic-binning tables exported as BINNING.*.
+    BINNING_SCHEMA = os.environ.get("MTDS_BINNING_SCHEMA", "BINNING")
     # Connection-pool sizing.
     ORACLE_POOL_MIN = int(os.environ.get("MTDS_ORACLE_POOL_MIN", "1"))
     ORACLE_POOL_MAX = int(os.environ.get("MTDS_ORACLE_POOL_MAX", "8"))

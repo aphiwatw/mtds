@@ -184,6 +184,25 @@ label.field > input, label.field > select { text-transform: none; font-weight: 4
 
 /* ---------- Tables ---------- */
 .table-wrap { overflow: auto; border-radius: var(--r); }
+.binning-filters .bin-serial-field { flex: 1 1 280px; min-width: 240px; }
+.bin-serial-field textarea {
+  min-height: 36px; max-height: 96px; resize: vertical; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--paper);
+  color: var(--ink); font: 400 13px var(--sans); text-transform: none;
+}
+.binning-note { margin: -6px 0 14px; }
+.binning-kpis { margin-bottom: 8px; }
+.binning-charts { margin-bottom: 16px; }
+.bin-chart-wrap { height: 300px; }
+.binning-records { margin-top: 16px; }
+.binning-records .card-head { flex-wrap: wrap; }
+.binning-table-search { min-width: 220px; max-width: 360px; margin-left: auto; }
+.binning-records .rule-col { min-width: 260px; max-width: 540px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .binning-kpis, .binning-charts { grid-template-columns: 1fr; }
+  .bin-chart-wrap { height: 260px; }
+  .binning-table-search { margin-left: 0; width: 100%; max-width: none; }
+}
 table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.data thead th {
   position: sticky; top: 0; background: var(--paper-3); color: var(--blue-800);
