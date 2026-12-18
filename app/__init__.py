@@ -182,6 +182,11 @@ def create_app(config_object: type = Config) -> Flask:
     def page_binning():
         return render_template("binning.html", page="binning")
 
+    @app.route("/binning/parameters")
+    @require_auth
+    def page_binning_parameters():
+        return render_template("binning_parameters.html", page="binning-parameters")
+
     @app.route("/query")
     @require_auth
     def page_query():

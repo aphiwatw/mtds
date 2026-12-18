@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Binning Parameters{% endblock %}
+{% block heading %}Binning Parameter Analysis{% endblock %}
+{% block subheading %}Parameter trends and capability for binning results{% endblock %}
+
+{% block content %}
+<div class="filterbar bp-filters">
+  <label class="field">Product line<select id="bpFamily"></select></label>
+  <label class="field">Date mode<select id="bpDateMode"><option value="day">Single day</option><option value="range">Date range</option></select></label>
+  <label class="field" id="bpDayField">Date<input type="date" id="bpDay"></label>
+  <label class="field bp-date-range" id="bpFromField" style="display:none">From<input type="date" id="bpFrom"></label>
+  <label class="field bp-date-range" id="bpToField" style="display:none">To<input type="date" id="bpTo"></label>
+  <label class="field">GN group<select id="bpGeneric"><option value="">All groups</option></select></label>
+  <label class="field">JDE product<select id="bpJde"><option value="">All products</option></select></label>
+  <label class="field">PSM version<select id="bpPsm"><option value="ALL">All versions</option></select></label>
+  <label class="field bp-serial">Serial number(s)<textarea id="bpSerial" rows="1" placeholder="Optional; paste multiple serials separated by commas or new lines (up to 50)" autocomplete="off"></textarea></label>
+  <label class="field">Parameter result<select id="bpStatus"><option value="ALL">All results</option><option value="PASS">Pass</option><option value="FAIL">Fail</option></select></label>
+  <button class="btn btn-primary" id="bpApply" type="button">Apply</button>
+  <button class="btn" id="bpExport" type="button" disabled>Export parameter CSV</button>
+</div>
+
+<div class="hint bp-state" id="bpState">Pass/Fail is determined by comparing each parameter value with its own LSL/USL. LOG means no spec is available. Overall binning event status is not applied to individual parameter readings. Choose a range of 31 days or less.</div>
+
+<div class="grid grid-4 bp-kpis">
+  <div class="kpi"><div class="kpi-label">Units</div><div class="kpi-value" id="bpUnits">—</div></div>
+  <div class="kpi"><div class="kpi-label">Parameter series</div><div class="kpi-value" id="bpSeriesCount">—</div></div>
+  <div class="kpi"><div class="kpi-label">Out-of-spec readings</div><div class="kpi-value" id="bpOos">—</div></div>
+  <div class="kpi"><div class="kpi-label">Current Product Line version</div><div class="kpi-value" id="bpProductVersion">—</div></div>
+</div>
+
+<div class="card bp-table-card">
+  <div class="card-head"><h3>Parameter capability</h3><span class="hint">Select a row to open its run chart.</span></div>
+  <div class="card-body bp-table-body">
+    <div class="bp-empty" id="bpEmpty">No parameter data loaded.</div>
+    <div id="bpTableWrap" style="display:none">
+      <div class="bp-table-filter-panel">
+        <div class="bp-filter-toolbar">
+          <label class="bp-table-search"><span class="sr-only">Search parameter, JDE, GN, or PSM</span><input id="bpTableSearch" type="search" placeholder="Search parameter, JDE, GN, or PSM"></label>
+          <label class="bp-metric-select"><span>Metric</span><select id="bpMetric"><option value="cpk">Cpk</option><option value="ppk">Ppk</option><option value="samples">Samples</option><option value="mean">Mean</option><option value="lsl">LSL</option><option value="usl">USL</option><option value="out_of_spec">Out of spec</option></select></label>
+          <label class="bp-range-input"><span>Min</span><input id="bpMetricMin" type="number" step="any" placeholder="Min"></label>
+          <label class="bp-range-input"><span>Max</span><input id="bpMetricMax" type="number" step="any" placeholder="Max"></label>
+          <button class="btn btn-primary" id="bpAddTableRange" type="button" disabled>Add filter</button>
+          <button class="btn" id="bpClearTableFilters" type="button" disabled>Clear all</button>
+        </div>
+        <div class="bp-table-filter-meta"><div id="bpFilterChips" class="bp-filter-chips"></div><span class="hint" id="bpTableNote">Showing 0 rows</span></div>
+      </div>
+      <div class="table-wrap"><table class="data bp-table">
+        <thead>
+          <tr><th>Parameter</th><th>JDE product</th><th>GN group</th><th>PSM version</th><th class="num">Samples</th><th class="num">Mean</th><th class="num">LSL</th><th class="num">USL</th><th class="num">Cpk</th><th class="num">Ppk</th><th class="num">Out of spec</th></tr>
+        </thead>
+        <tbody id="bpRows"></tbody>
+      </table></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="bpModal" role="dialog" aria-modal="true" aria-labelledby="bpModalTitle">
+  <div class="modal-card modal-wide bp-modal-card">
+    <div class="modal-head">
+      <div><h3 id="bpModalTitle">Parameter run chart</h3><div class="hint" id="bpModalMeta"></div></div>
+      <button class="modal-close" id="bpClose" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="bpMetrics" class="bp-metrics">
+      </div>
+      <div class="bp-chart-tools">
+        <span class="hint" id="bpExcludedCount">0 points excluded</span>
+        <button class="btn" id="bpUndo" type="button" disabled>Restore last point</button>
+        <button class="btn" id="bpReset" type="button" disabled>Reset exclusions</button>
+        <button class="btn" id="bpChartCsv" type="button" disabled>Export CSV</button>
+        <button class="btn" id="bpChartPng" type="button" disabled>Export PNG</button>
+      </div>
+      <div class="bp-chart-wrap"><canvas id="bpChart" aria-label="Parameter run chart"></canvas><div class="chart-loading" id="bpChartLoading" style="display:none">Loading run chart…</div></div>
+      <div class="bp-excluded" id="bpExcluded" style="display:none"><strong>Excluded points</strong><div id="bpExcludedList"></div></div>
+      <div class="bp-note">Click a point to remove it from this run chart. Cpk/Ppk recalculate using the remaining points. Cpk uses within-process variation estimated from moving ranges; Ppk uses overall sample variation. Treat capability as preliminary when sample count is low. Restore a point or reset exclusions at any time; saved binning results and yield are unchanged.</div>
+      <div class="bp-warning" id="bpChartWarning" style="display:none"></div>
+    </div>
+  </div>
+</div>
+
+<script id="binning-parameter-config" type="application/json">{{ {"families": config.PRODUCT_FAMILIES}|tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/binning-parameters.js') }}"></script>
+{% endblock %}

@@ -11,6 +11,8 @@ This module never emits a write statement.
 """
 from __future__ import annotations
 
+import time
+
 from ..columns import TABLES, OPERATION_ROUTE
 from ..security import validate_select
 from .spec import QuerySpec, FilterError
@@ -420,12 +422,31 @@ class OracleBackend:
     def _binning_table(self, name):
         return _qualified(name, getattr(self.cfg, "BINNING_SCHEMA", "BINNING"))
 
-    def binning_dashboard(self, filters, row_cap):
-        from ..binning import RECORD_COLUMNS
+    def _binning_current_version(self, product_line, cache_seconds=300):
+        now = time.monotonic()
+        cache = getattr(self, "_binning_current_versions", {})
+        key = str(product_line).strip().upper()
+        cached = cache.get(key)
+        if cached and now - cached[0] < cache_seconds:
+            return cached[1]
+
+        version_table = self._binning_table("MB_PRODUCT_LINE_VERSION")
+        _, rows = self._run(
+            f"SELECT MAX(VERSION) CURRENT_VERSION FROM {version_table} "
+            "WHERE PRODUCT_LINE = :product_line AND PRVR_PRODUCTION_VERSION_YN = 'Y'",
+            {"product_line": key},
+        )
+        version = rows[0]["CURRENT_VERSION"] if rows else None
+        cache[key] = (now, version)
+        self._binning_current_versions = cache
+        return version
+
+    def binning_dashboard(self, filters):
         hwhere, hbinds = self._binning_where("h", filters, "bh")
         swhere, sbinds = self._binning_where("s", filters, "bs")
         header = self._binning_table("DB_AUTO_BIN_HEADER")
         summary = self._binning_table("DB_AUTO_BIN_SUMMARY")
+        history = self._binning_table("DB_AUTO_BIN_HISTORY")
         flags = """MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('PASS','P') THEN 1 ELSE 0 END) HAS_PASS,
                    MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('FAIL','F') THEN 1 ELSE 0 END) HAS_FAIL"""
         event_ctes = f"""
@@ -447,119 +468,442 @@ class OracleBackend:
             )
         """
         combined_binds = {**hbinds, **sbinds}
-        daily_sql = event_ctes + """
-            , serial_daily AS (
-              SELECT TRUNC(BINH_BIN_DATETIME) BIN_DAY, PRODUCT_LINE, SERIAL_NO,
+        aggregate_sql = event_ctes + """
+            , serial_rollup AS (
+              SELECT GROUPING(TRUNC(BINH_BIN_DATETIME)) IS_TOTAL,
+                     TRUNC(BINH_BIN_DATETIME) BIN_DAY, PRODUCT_LINE, SERIAL_NO,
                      MAX(HAS_PASS) HAS_PASS, MAX(HAS_FAIL) HAS_FAIL
-              FROM event_flags GROUP BY TRUNC(BINH_BIN_DATETIME), PRODUCT_LINE, SERIAL_NO
+              FROM event_flags
+              GROUP BY GROUPING SETS (
+                (TRUNC(BINH_BIN_DATETIME), PRODUCT_LINE, SERIAL_NO),
+                (PRODUCT_LINE, SERIAL_NO)
+              )
             )
-            SELECT BIN_DAY, COUNT(*) SERIALS,
+            SELECT IS_TOTAL, BIN_DAY, COUNT(*) SERIALS,
                    SUM(CASE WHEN HAS_PASS = 1 OR HAS_FAIL = 1 THEN 1 ELSE 0 END) COMPLETED_SERIALS,
                    SUM(HAS_PASS) PASSED_SERIALS,
                    SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 THEN 1 ELSE 0 END) UNRESOLVED_SERIALS
-            FROM serial_daily GROUP BY BIN_DAY ORDER BY BIN_DAY
+            FROM serial_rollup GROUP BY IS_TOTAL, BIN_DAY ORDER BY IS_TOTAL, BIN_DAY
         """
-        _, daily_rows = self._run(daily_sql, combined_binds)
-        daily = []
-        for row in daily_rows:
-            serials = row["SERIALS"] or 0
-            completed = row["COMPLETED_SERIALS"] or 0
-            passed = row["PASSED_SERIALS"] or 0
+        _, aggregate_rows = self._run(aggregate_sql, combined_binds)
+        daily, total_row = [], {}
+        for row in aggregate_rows:
+            if row["IS_TOTAL"]:
+                total_row = row
+                continue
+            completed, passed = row["COMPLETED_SERIALS"] or 0, row["PASSED_SERIALS"] or 0
             day = row["BIN_DAY"]
             daily.append({"day": day.strftime("%Y-%m-%d") if hasattr(day, "strftime") else str(day)[:10],
-                          "serials": serials, "completed_serials": completed, "passed_serials": passed,
-                          "unresolved_serials": row["UNRESOLVED_SERIALS"] or 0,
+                          "serials": row["SERIALS"] or 0, "completed_serials": completed,
+                          "passed_serials": passed, "unresolved_serials": row["UNRESOLVED_SERIALS"] or 0,
                           "yield": round(100 * passed / completed, 1) if completed else None})
-
-        totals_sql = event_ctes + """
-            , serial_flags AS (
-              SELECT PRODUCT_LINE, SERIAL_NO, MAX(HAS_PASS) HAS_PASS, MAX(HAS_FAIL) HAS_FAIL
-              FROM event_flags GROUP BY PRODUCT_LINE, SERIAL_NO
-            )
-            SELECT COUNT(*) SERIALS,
-                   SUM(CASE WHEN HAS_PASS = 1 OR HAS_FAIL = 1 THEN 1 ELSE 0 END) COMPLETED_SERIALS,
-                   SUM(HAS_PASS) PASSED_SERIALS,
-                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 THEN 1 ELSE 0 END) UNRESOLVED_SERIALS
-            FROM serial_flags
-        """
-        _, total_rows = self._run(totals_sql, combined_binds)
-        total_row = total_rows[0] if total_rows else {}
         totals = {"serials": total_row.get("SERIALS") or 0,
                   "completed_serials": total_row.get("COMPLETED_SERIALS") or 0,
                   "passed_serials": total_row.get("PASSED_SERIALS") or 0,
                   "unresolved_serials": total_row.get("UNRESOLVED_SERIALS") or 0}
         totals["yield"] = round(100 * totals["passed_serials"] / totals["completed_serials"], 1) if totals["completed_serials"] else None
 
+        xref = self._binning_table("MB_SPEC_GENERIC_PRODUCT_XREF")
+        current_version = self._binning_current_version(filters["family"])
+        if current_version is None:
+            return {"summary": totals, "daily": daily, "products": []}
         product_sql = f"""
-            WITH product_serial AS (
-              SELECT h.PRODUCT_LINE, h.SERIAL_NO, h.JDE_PRODUCT_ID,
+            WITH current_xref AS (
+              SELECT DISTINCT PRODUCT_LINE, VERSION, JDE_PRODUCT_ID, GENERIC_PRODUCT_ID
+              FROM {xref}
+              WHERE PRODUCT_LINE = :bx_family AND VERSION = :bx_version
+            ), ranked_product_rows AS (
+              SELECT h.PRODUCT_LINE, h.VERSION, h.SERIAL_NO, h.JDE_PRODUCT_ID,
+                     h.BIN_SEQ_NO, h.BINH_STATUS, h.BINH_BIN_DATETIME, h.RULE_DESC,
+                     DENSE_RANK() OVER (
+                       PARTITION BY h.PRODUCT_LINE, h.VERSION, h.SERIAL_NO
+                       ORDER BY h.BIN_SEQ_NO DESC NULLS LAST
+                     ) ATTEMPT_RANK
+              FROM {header} h
+              {hwhere}
+                AND h.VERSION = :bx_version
+            ), selected_product_rows AS (
+              SELECT h.PRODUCT_LINE, x.VERSION, h.SERIAL_NO, h.JDE_PRODUCT_ID, x.GENERIC_PRODUCT_ID,
                      MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('PASS','P') THEN 1 ELSE 0 END) HAS_PASS,
                      MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('FAIL','F') THEN 1 ELSE 0 END) HAS_FAIL,
                      MAX(CASE WHEN UPPER(TRIM(h.BINH_STATUS)) IN ('INCOMPLETE DATA','INCOMPLETE','D') THEN 1 ELSE 0 END) HAS_INCOMPLETE
-              FROM {header} h{hwhere}
-              GROUP BY h.PRODUCT_LINE, h.SERIAL_NO, h.JDE_PRODUCT_ID
+              FROM ranked_product_rows h
+              JOIN current_xref x ON x.PRODUCT_LINE = h.PRODUCT_LINE
+                AND x.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID
+                AND x.VERSION = h.VERSION
+              WHERE h.ATTEMPT_RANK = 1
+                AND NVL(UPPER(TRIM(h.RULE_DESC)), ' ') NOT LIKE '%GENERIC PRODUCT:%NOT EXISTS%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM {history} rh
+                  WHERE h.RULE_DESC IS NULL
+                    AND rh.PRODUCT_LINE = h.PRODUCT_LINE AND rh.VERSION = h.VERSION
+                    AND rh.SERIAL_NO = h.SERIAL_NO AND rh.BIN_SEQ_NO = h.BIN_SEQ_NO
+                    AND rh.BINH_BIN_DATETIME = h.BINH_BIN_DATETIME
+                    AND rh.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID
+                    AND UPPER(TRIM(rh.BIN_RULE)) LIKE '%GENERIC PRODUCT:%NOT EXISTS%'
+                )
+              GROUP BY h.PRODUCT_LINE, x.VERSION, h.SERIAL_NO, h.JDE_PRODUCT_ID, x.GENERIC_PRODUCT_ID
+            ), generic_totals AS (
+              SELECT PRODUCT_LINE, VERSION, GENERIC_PRODUCT_ID,
+                     COUNT(DISTINCT SERIAL_NO) TOTAL_COUNT
+              FROM selected_product_rows
+              GROUP BY PRODUCT_LINE, VERSION, GENERIC_PRODUCT_ID
+            ), jde_yield AS (
+              SELECT PRODUCT_LINE, VERSION, GENERIC_PRODUCT_ID,
+                     JDE_PRODUCT_ID,
+                     SUM(CASE WHEN HAS_PASS = 1 THEN 1 ELSE 0 END) PASS_COUNT,
+                     SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 1 THEN 1 ELSE 0 END) FAIL_COUNT,
+                     SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 AND HAS_INCOMPLETE = 1 THEN 1 ELSE 0 END) INCOMPLETE_COUNT
+              FROM selected_product_rows
+              GROUP BY PRODUCT_LINE, VERSION, GENERIC_PRODUCT_ID, JDE_PRODUCT_ID
             )
-            SELECT JDE_PRODUCT_ID,
-                   SUM(CASE WHEN HAS_PASS = 1 THEN 1 ELSE 0 END) PASS_COUNT,
-                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 1 THEN 1 ELSE 0 END) FAIL_COUNT,
-                   SUM(CASE WHEN HAS_PASS = 0 AND HAS_FAIL = 0 AND HAS_INCOMPLETE = 1 THEN 1 ELSE 0 END) INCOMPLETE_COUNT
-            FROM product_serial GROUP BY JDE_PRODUCT_ID ORDER BY JDE_PRODUCT_ID
+            SELECT jy.JDE_PRODUCT_ID, jy.GENERIC_PRODUCT_ID, jy.VERSION CURRENT_VERSION,
+                   NVL(gt.TOTAL_COUNT, 0) TOTAL_COUNT, NVL(jy.PASS_COUNT, 0) PASS_COUNT,
+                   NVL(jy.FAIL_COUNT, 0) FAIL_COUNT, NVL(jy.INCOMPLETE_COUNT, 0) INCOMPLETE_COUNT
+            FROM jde_yield jy
+            LEFT JOIN generic_totals gt ON gt.PRODUCT_LINE = jy.PRODUCT_LINE
+              AND gt.VERSION = jy.VERSION AND gt.GENERIC_PRODUCT_ID = jy.GENERIC_PRODUCT_ID
+            WHERE jy.PRODUCT_LINE = :bx_family
+            ORDER BY jy.JDE_PRODUCT_ID
         """
-        _, product_rows = self._run(product_sql, hbinds)
+        product_binds = {**hbinds, "bx_family": filters["family"], "bx_version": current_version}
+        _, product_rows = self._run(product_sql, product_binds)
         products = []
         for row in product_rows:
-            passed, failed = row["PASS_COUNT"] or 0, row["FAIL_COUNT"] or 0
-            resolved = passed + failed
-            products.append({"jde_product_id": row["JDE_PRODUCT_ID"], "pass_count": passed,
+            passed, failed, total = row["PASS_COUNT"] or 0, row["FAIL_COUNT"] or 0, row["TOTAL_COUNT"] or 0
+            generic_product_id = row["GENERIC_PRODUCT_ID"]
+            products.append({"jde_product_id": row["JDE_PRODUCT_ID"],
+                             "generic_product_id": str(generic_product_id) if generic_product_id is not None else None,
+                             "current_version": str(row["CURRENT_VERSION"]) if row["CURRENT_VERSION"] is not None else None,
+                             "pass_count": passed, "total_count": total,
                              "fail_count": failed, "incomplete_count": row["INCOMPLETE_COUNT"] or 0,
-                             "resolved_count": resolved,
-                             "pass_rate": round(100 * passed / resolved, 1) if resolved else None})
-        records, capped = self._binning_records(filters, row_cap + 1)
-        return {"summary": totals, "daily": daily, "products": products,
-                "records": records[:row_cap], "capped": capped, "row_cap": row_cap,
-                "columns": RECORD_COLUMNS}
+                             "pass_rate": round(100 * passed / total, 1) if total else None})
+        return {"summary": totals, "daily": daily, "products": products}
 
-    def _binning_records(self, filters, limit=None):
-        columns = ["PRODUCT_LINE", "VERSION", "LOT_NO", "SERIAL_NO", "JDE_PRODUCT_ID",
-                   "BINH_BIN_DATETIME", "BINH_STATUS", "BIN_RULE", "BATCHSEQ", "BIN_SEQ_NO"]
-        where, binds = self._binning_where("h", filters, "br")
-        history_where, history_binds = self._binning_where("his", filters, "brh")
-        status = filters.get("status")
-        if status in ("PASS", "FAIL"):
-            where += " AND UPPER(TRIM(h.BINH_STATUS)) IN (:br_status_long, :br_status_short)"
-            binds.update(br_status_long=status, br_status_short=status[0])
-        binds.update(history_binds)
+    def _binning_parameter_ctes(self, filters):
+        """Build a bounded parameter-to-latest-binning-event query scope.
+
+        Parameter records are range-partitioned by CREATEDDATE. Their TESTHEADERID
+        is not present on DB_AUTO_BIN_HEADER, so pair each record with the nearest
+        latest bin event for the same serial/JDE within one hour on either side.
+        """
+        family = filters["family"]
+        version = self._binning_current_version(family)
+        if version is None:
+            return None, {}, None
+        xref = self._binning_table("MB_SPEC_GENERIC_PRODUCT_XREF")
+        header = self._binning_table("DB_AUTO_BIN_HEADER")
         history = self._binning_table("DB_AUTO_BIN_HISTORY")
-        history_join = f"""LEFT JOIN (
-            SELECT his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
-                   his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID, MAX(his.BIN_RULE) BIN_RULE
-            FROM {history} his{history_where}
-            GROUP BY his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
-                     his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID
-        ) hist ON hist.PRODUCT_LINE = h.PRODUCT_LINE AND hist.VERSION = h.VERSION
-          AND hist.SERIAL_NO = h.SERIAL_NO AND hist.BIN_SEQ_NO = h.BIN_SEQ_NO
-          AND hist.BINH_BIN_DATETIME = h.BINH_BIN_DATETIME AND hist.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID"""
-        select = ["h.PRODUCT_LINE", "h.VERSION", "h.LOT_NO", "h.SERIAL_NO", "h.JDE_PRODUCT_ID",
-                  "h.BINH_BIN_DATETIME", "h.BINH_STATUS", "NVL(h.RULE_DESC, hist.BIN_RULE) BIN_RULE",
-                  "h.BATCHSEQ", "h.BIN_SEQ_NO"]
-        sql = f"SELECT {', '.join(select)} FROM {self._binning_table('DB_AUTO_BIN_HEADER')} h {history_join}{where} ORDER BY h.BINH_BIN_DATETIME DESC, h.SERIAL_NO, h.JDE_PRODUCT_ID"
-        if limit is not None:
-            binds["br_cap"] = limit
-            sql += " FETCH FIRST :br_cap ROWS ONLY"
+        param = self._binning_table("PUMPPARAMCACLDATA")
+        rules = self._binning_table("COCBINNING_GET_SPEC_V")
+        values = self._binning_table("COCBINNING_GET_SPEC_VALUE_V")
+        criteria = self._binning_table("MB_CRITERIA_MASTER")
+        binds = {"bp_family": family, "bp_version": version,
+                 "bp_from": filters["date_from"] + " 00:00:00",
+                 "bp_to": filters["date_to"] + " 00:00:00",
+                 "bp_status": filters.get("status", "ALL")}
+        xref_clauses = ["PRODUCT_LINE = :bp_family", "VERSION = :bp_version"]
+        if filters.get("generic_product_id"):
+            xref_clauses.append("GENERIC_PRODUCT_ID = :bp_generic")
+            binds["bp_generic"] = filters["generic_product_id"]
+        if filters.get("jde_product_id"):
+            xref_clauses.append("JDE_PRODUCT_ID = :bp_jde")
+            binds["bp_jde"] = filters["jde_product_id"]
+
+        header_serials, param_serials = [], []
+        for i, serial in enumerate(filters.get("serials") or []):
+            header_key, param_key = f"bp_hsn_{i}", f"bp_psn_{i}"
+            header_serials.append(f":{header_key}")
+            param_serials.append(f":{param_key}")
+            binds[header_key] = serial
+            binds[param_key] = serial
+        h_serial = (" AND UPPER(TRIM(h.SERIAL_NO)) IN (" + ",".join(header_serials) + ")") if header_serials else ""
+        p_serial = (" AND UPPER(TRIM(p.SERIALNUMBER)) IN (" + ",".join(param_serials) + ")") if param_serials else ""
+        if filters.get("psm_version") != "ALL":
+            binds["bp_psm"] = filters["psm_version"]
+            p_psm = " AND p.PSMVERSION = :bp_psm"
+        else:
+            p_psm = ""
+
+        ctes = f"""
+            WITH current_xref AS (
+              SELECT DISTINCT PRODUCT_LINE, VERSION, JDE_PRODUCT_ID, GENERIC_PRODUCT_ID
+              FROM {xref} WHERE {' AND '.join(xref_clauses)}
+            ), ranked_bins AS (
+              SELECT h.PRODUCT_LINE, h.VERSION, h.SERIAL_NO, h.JDE_PRODUCT_ID,
+                     h.BIN_SEQ_NO, h.BINH_BIN_DATETIME, h.RULE_DESC,
+                     x.GENERIC_PRODUCT_ID,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY h.PRODUCT_LINE, h.SERIAL_NO, h.JDE_PRODUCT_ID
+                       ORDER BY h.BIN_SEQ_NO DESC NULLS LAST, h.BINH_BIN_DATETIME DESC
+                     ) ATTEMPT_RANK
+              FROM {header} h
+              JOIN current_xref x ON x.PRODUCT_LINE = h.PRODUCT_LINE
+                AND x.VERSION = h.VERSION AND x.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID
+              WHERE h.PRODUCT_LINE = :bp_family AND h.VERSION = :bp_version
+                AND h.BINH_BIN_DATETIME >= TO_DATE(:bp_from, 'YYYY-MM-DD HH24:MI:SS')
+                AND h.BINH_BIN_DATETIME < TO_DATE(:bp_to, 'YYYY-MM-DD HH24:MI:SS') + 1
+                {h_serial}
+                AND NVL(UPPER(TRIM(h.RULE_DESC)), ' ') NOT LIKE '%GENERIC PRODUCT:%NOT EXISTS%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM {history} rh
+                  WHERE h.RULE_DESC IS NULL
+                    AND rh.PRODUCT_LINE = h.PRODUCT_LINE AND rh.VERSION = h.VERSION
+                    AND rh.SERIAL_NO = h.SERIAL_NO AND rh.BIN_SEQ_NO = h.BIN_SEQ_NO
+                    AND rh.BINH_BIN_DATETIME = h.BINH_BIN_DATETIME
+                    AND rh.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID
+                    AND UPPER(TRIM(rh.BIN_RULE)) LIKE '%GENERIC PRODUCT:%NOT EXISTS%'
+                )
+            ), latest_bins AS (
+              SELECT * FROM ranked_bins WHERE ATTEMPT_RANK = 1
+            ), parameter_rows AS (
+              SELECT p.ID, p.SERIALNUMBER, p.JDEPRODUCTID, p.PARAMETERNAME,
+                     p.PARAMETERVALUE, p.PSMVERSION, p.CREATEDDATE, p.TESTHEADERID
+              FROM {param} p
+              WHERE p.CREATEDDATE >= TO_DATE(:bp_from, 'YYYY-MM-DD HH24:MI:SS') - 1
+                AND p.CREATEDDATE < TO_DATE(:bp_to, 'YYYY-MM-DD HH24:MI:SS') + 1
+                AND p.PARAMETERVALUE IS NOT NULL
+                {p_serial}{p_psm}
+                AND EXISTS (SELECT 1 FROM current_xref x WHERE x.JDE_PRODUCT_ID = p.JDEPRODUCTID)
+            ), pair_candidates AS (
+              SELECT p.ID, p.SERIALNUMBER, p.JDEPRODUCTID, p.PARAMETERNAME,
+                     p.PARAMETERVALUE, p.PSMVERSION, p.CREATEDDATE, p.TESTHEADERID,
+                     b.PRODUCT_LINE, b.VERSION, b.GENERIC_PRODUCT_ID, b.BIN_SEQ_NO,
+                     b.BINH_BIN_DATETIME,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY p.ID ORDER BY ABS(b.BINH_BIN_DATETIME - p.CREATEDDATE),
+                         CASE WHEN b.BINH_BIN_DATETIME >= p.CREATEDDATE THEN 0 ELSE 1 END,
+                         b.BINH_BIN_DATETIME
+                     ) EVENT_RANK
+              FROM parameter_rows p
+              LEFT JOIN latest_bins b ON b.SERIAL_NO = p.SERIALNUMBER
+                AND b.JDE_PRODUCT_ID = p.JDEPRODUCTID
+                AND b.BINH_BIN_DATETIME >= p.CREATEDDATE - (1/24)
+                AND b.BINH_BIN_DATETIME < p.CREATEDDATE + (1/24)
+            ), matched AS (
+              SELECT * FROM pair_candidates
+              WHERE EVENT_RANK = 1
+            ), spec_by_jde AS (
+              SELECT r.RULE_ACTUAL_PARM_FFIELD PARAMETERNAME,
+                     v.JDE_PRODUCT_ID,
+                     MAX(CASE WHEN TRIM(r.RULE_OPERATOR) IN ('>','>=') THEN v.SPEC_VALUE END) LSL,
+                     MIN(CASE WHEN TRIM(r.RULE_OPERATOR) IN ('<','<=') THEN v.SPEC_VALUE END) USL,
+                     MAX(c.MAST_UNITS) UNITS
+              FROM {rules} r
+              JOIN {values} v ON v.PRODUCT_LINE = r.PRODUCT_LINE
+                AND v.VERSION = r.VERSION AND v.CRITERIA_MASTER_ID = r.CRITERIA_MASTER_ID
+                AND v.PRVR_PRODUCTION_VERSION_YN = 'Y'
+              LEFT JOIN {criteria} c ON c.CRITERIA_MASTER_ID = r.CRITERIA_MASTER_ID
+              WHERE r.PRODUCT_LINE = :bp_family AND r.VERSION = :bp_version
+                AND r.PRVR_PRODUCTION_VERSION_YN = 'Y'
+                AND NVL(UPPER(r.RULE_DISABLED_YN), 'N') <> 'Y'
+                AND r.RULE_TYPE = 'S'
+                AND r.RULE_ACTUAL_PARM_PTABLE = 'PUMPPARAMCACLDATA'
+                AND TRIM(r.RULE_OPERATOR) IN ('>','>=','<','<=')
+              GROUP BY r.RULE_ACTUAL_PARM_FFIELD, v.JDE_PRODUCT_ID
+            ), scoped AS (
+              SELECT m.ID, m.SERIALNUMBER, m.JDEPRODUCTID, m.PARAMETERNAME,
+                     m.PARAMETERVALUE, m.PSMVERSION, m.CREATEDDATE, m.TESTHEADERID,
+                     m.PRODUCT_LINE, m.VERSION, m.GENERIC_PRODUCT_ID, m.BIN_SEQ_NO,
+                     m.BINH_BIN_DATETIME,
+                     CASE WHEN s.LSL IS NULL AND s.USL IS NULL THEN 'LOG'
+                          WHEN (s.LSL IS NOT NULL AND m.PARAMETERVALUE < s.LSL)
+                            OR (s.USL IS NOT NULL AND m.PARAMETERVALUE > s.USL) THEN 'FAIL'
+                          ELSE 'PASS' END PARAMETER_RESULT,
+                     s.LSL, s.USL, s.UNITS
+              FROM matched m LEFT JOIN spec_by_jde s
+                ON s.JDE_PRODUCT_ID = m.JDEPRODUCTID
+               AND UPPER(s.PARAMETERNAME) = UPPER(m.PARAMETERNAME)
+              WHERE :bp_status = 'ALL'
+                 OR (:bp_status = 'PASS' AND (s.LSL IS NOT NULL OR s.USL IS NOT NULL)
+                     AND (s.LSL IS NULL OR m.PARAMETERVALUE >= s.LSL)
+                     AND (s.USL IS NULL OR m.PARAMETERVALUE <= s.USL))
+                 OR (:bp_status = 'FAIL' AND ((s.LSL IS NOT NULL AND m.PARAMETERVALUE < s.LSL)
+                     OR (s.USL IS NOT NULL AND m.PARAMETERVALUE > s.USL)))
+            ), ordered_values AS (
+              SELECT d.*,
+                     LAG(d.PARAMETERVALUE) OVER (
+                       PARTITION BY d.JDEPRODUCTID, d.PARAMETERNAME, d.PSMVERSION
+                       ORDER BY d.CREATEDDATE, d.TESTHEADERID, d.SERIALNUMBER, d.ID
+                     ) PREV_VALUE
+              FROM scoped d
+            )
+        """
+        return ctes, binds, version
+
+    def binning_parameter_summary(self, filters):
+        ctes, binds, version = self._binning_parameter_ctes(filters)
+        if ctes is None:
+            return {"rows": [], "units": 0, "current_product_line_version": None,
+                    "options": {"generic_groups": [], "jde_products": [], "psm_versions": []}}
+        _, rows = self._run(ctes + """
+            , stats AS (
+              SELECT PARAMETERNAME, JDEPRODUCTID, GENERIC_PRODUCT_ID, PSMVERSION,
+                     MAX(UNITS) UNITS, LSL, USL,
+                     COUNT(*) SAMPLES, AVG(PARAMETERVALUE) MEAN_VALUE,
+                     STDDEV_SAMP(PARAMETERVALUE) OVERALL_SIGMA,
+                     AVG(ABS(PARAMETERVALUE - PREV_VALUE)) AVG_MOVING_RANGE,
+                     MIN(PARAMETERVALUE) MIN_VALUE, MAX(PARAMETERVALUE) MAX_VALUE,
+                     SUM(CASE WHEN (LSL IS NOT NULL AND PARAMETERVALUE < LSL)
+                                   OR (USL IS NOT NULL AND PARAMETERVALUE > USL)
+                              THEN 1 ELSE 0 END) OUT_OF_SPEC
+              FROM ordered_values
+              GROUP BY PARAMETERNAME, JDEPRODUCTID, GENERIC_PRODUCT_ID, PSMVERSION, LSL, USL
+            ), metrics AS (
+              SELECT s.*, AVG_MOVING_RANGE / 1.128 WITHIN_SIGMA,
+                     (SELECT COUNT(DISTINCT SERIALNUMBER) FROM scoped) FILTERED_UNITS
+              FROM stats s
+            )
+            SELECT PARAMETERNAME, JDEPRODUCTID, GENERIC_PRODUCT_ID, PSMVERSION,
+                   UNITS, SAMPLES, MEAN_VALUE, MIN_VALUE, MAX_VALUE, LSL, USL,
+                   OUT_OF_SPEC, FILTERED_UNITS,
+                   CASE WHEN WITHIN_SIGMA > 0 AND LSL IS NOT NULL AND USL IS NOT NULL
+                        THEN LEAST((USL-MEAN_VALUE)/(3*WITHIN_SIGMA), (MEAN_VALUE-LSL)/(3*WITHIN_SIGMA))
+                        WHEN WITHIN_SIGMA > 0 AND USL IS NOT NULL THEN (USL-MEAN_VALUE)/(3*WITHIN_SIGMA)
+                        WHEN WITHIN_SIGMA > 0 AND LSL IS NOT NULL THEN (MEAN_VALUE-LSL)/(3*WITHIN_SIGMA)
+                        ELSE NULL END CPK,
+                   CASE WHEN OVERALL_SIGMA > 0 AND LSL IS NOT NULL AND USL IS NOT NULL
+                        THEN LEAST((USL-MEAN_VALUE)/(3*OVERALL_SIGMA), (MEAN_VALUE-LSL)/(3*OVERALL_SIGMA))
+                        WHEN OVERALL_SIGMA > 0 AND USL IS NOT NULL THEN (USL-MEAN_VALUE)/(3*OVERALL_SIGMA)
+                        WHEN OVERALL_SIGMA > 0 AND LSL IS NOT NULL THEN (MEAN_VALUE-LSL)/(3*OVERALL_SIGMA)
+                        ELSE NULL END PPK,
+                   CASE WHEN USL IS NOT NULL AND LSL IS NOT NULL THEN 'BOTH'
+                        WHEN USL IS NOT NULL THEN 'USL' WHEN LSL IS NOT NULL THEN 'LSL'
+                        ELSE 'NONE' END SPEC_KIND
+            FROM metrics
+            ORDER BY JDEPRODUCTID, PSMVERSION, PARAMETERNAME
+        """, binds)
+        result_rows = []
+        for row in rows:
+            result_rows.append({
+                "parameter": row["PARAMETERNAME"], "jde_product_id": row["JDEPRODUCTID"],
+                "generic_product_id": row["GENERIC_PRODUCT_ID"],
+                "psm_version": row["PSMVERSION"], "samples": row["SAMPLES"] or 0,
+                "mean": row["MEAN_VALUE"], "min": row["MIN_VALUE"], "max": row["MAX_VALUE"],
+                "lsl": row["LSL"], "usl": row["USL"], "units": row["UNITS"],
+                "out_of_spec": row["OUT_OF_SPEC"] or 0, "cpk": row["CPK"],
+                "ppk": row["PPK"], "spec_kind": row["SPEC_KIND"],
+                "unit_count": row["FILTERED_UNITS"] or 0,
+            })
+        xref = self._binning_table("MB_SPEC_GENERIC_PRODUCT_XREF")
+        _, xrefs = self._run(
+            f"SELECT DISTINCT GENERIC_PRODUCT_ID, JDE_PRODUCT_ID FROM {xref} "
+            "WHERE PRODUCT_LINE=:family AND VERSION=:version ORDER BY GENERIC_PRODUCT_ID, JDE_PRODUCT_ID",
+            {"family": filters["family"], "version": version})
+        pump = self._binning_table("PUMPPARAMCACLDATA")
+        _, psm_rows = self._run(
+            f"SELECT DISTINCT p.PSMVERSION FROM {pump} p WHERE p.CREATEDDATE >= "
+            "TO_DATE(:date_from, 'YYYY-MM-DD HH24:MI:SS') - 1 AND p.CREATEDDATE < "
+            "TO_DATE(:date_to, 'YYYY-MM-DD HH24:MI:SS') + 1 AND p.PSMVERSION IS NOT NULL "
+            f"AND EXISTS (SELECT 1 FROM {xref} x WHERE x.PRODUCT_LINE=:family AND x.VERSION=:version "
+            "AND x.JDE_PRODUCT_ID=p.JDEPRODUCTID) ORDER BY p.PSMVERSION",
+            {"date_from": filters["date_from"] + " 00:00:00", "date_to": filters["date_to"] + " 00:00:00",
+             "family": filters["family"], "version": version})
+        units = result_rows[0]["unit_count"] if result_rows else 0
+        return {"rows": result_rows, "units": units,
+                "current_product_line_version": str(version),
+                "options": {
+                    "generic_groups": sorted({str(r["GENERIC_PRODUCT_ID"]) for r in xrefs if r["GENERIC_PRODUCT_ID"] is not None}),
+                    "jde_products": sorted({str(r["JDE_PRODUCT_ID"]) for r in xrefs if r["JDE_PRODUCT_ID"] is not None}),
+                    "psm_versions": [r["PSMVERSION"] for r in psm_rows],
+                }}
+
+    def binning_parameter_series(self, filters, parameters, point_limit=20000):
+        if isinstance(parameters, str):
+            parameters = [parameters]
+        parameters = list(dict.fromkeys(parameters))
+        ctes, binds, version = self._binning_parameter_ctes(filters)
+        if ctes is None:
+            return {"points": [], "total_points": 0, "too_many_points": False,
+                    "series": [], "current_product_line_version": None}
+        binds = dict(binds)
+        parameter_binds = []
+        for index, parameter in enumerate(parameters):
+            name = f"bp_parameter_{index}"
+            binds[name] = parameter
+            parameter_binds.append(f":{name}")
+        binds["bp_chart_limit"] = point_limit + 1
+        sql = ctes + """
+            SELECT ID POINT_ID, SERIALNUMBER, JDEPRODUCTID, PARAMETERNAME, PARAMETERVALUE,
+                   PSMVERSION, CREATEDDATE, PARAMETER_RESULT, LSL, USL, UNITS,
+                   COUNT(*) OVER () TOTAL_POINTS
+            FROM scoped
+            WHERE PARAMETERNAME IN (__PARAMETERS__)
+              AND JDEPRODUCTID = :bp_jde AND PSMVERSION = :bp_psm
+            ORDER BY CREATEDDATE, TESTHEADERID, SERIALNUMBER, ID
+            FETCH FIRST :bp_chart_limit ROWS ONLY
+        """.replace("__PARAMETERS__", ",".join(parameter_binds))
         _, rows = self._run(sql, binds)
-        return rows, bool(limit is not None and len(rows) >= limit)
+        total = rows[0]["TOTAL_POINTS"] if rows else 0
+        too_many = total > point_limit
+        series = []
+        for parameter in parameters:
+            matching = [row for row in rows if row["PARAMETERNAME"] == parameter]
+            first = matching[0] if matching else {}
+            points = [] if too_many else [{
+                "id": str(row["POINT_ID"]), "serial": row["SERIALNUMBER"],
+                "jde_product_id": row["JDEPRODUCTID"], "value": row["PARAMETERVALUE"],
+                "time": row["CREATEDDATE"].isoformat() if row["CREATEDDATE"] else None,
+                "status": row["PARAMETER_RESULT"], "lsl": row["LSL"], "usl": row["USL"],
+                "units": row["UNITS"], "psm_version": row["PSMVERSION"],
+            } for row in matching]
+            series.append({"parameter": parameter, "points": points, "total_points": len(matching),
+                           "units": first.get("UNITS"), "lsl": first.get("LSL"), "usl": first.get("USL")})
+        first = rows[0] if rows else {}
+        return {"points": series[0]["points"] if series else [], "total_points": total, "too_many_points": too_many,
+                "point_limit": point_limit, "parameter": parameters[0] if parameters else None,
+                "series": series,
+                "jde_product_id": filters.get("jde_product_id"),
+                "psm_version": filters.get("psm_version"), "units": first.get("UNITS"),
+                "lsl": first.get("LSL"), "usl": first.get("USL"),
+                "current_product_line_version": str(version)}
+
+    def iter_binning_parameter_records(self, filters, batch_size=1000):
+        """Stream individual parameter readings for the applied dashboard scope."""
+        ctes, binds, _version = self._binning_parameter_ctes(filters)
+        if ctes is None:
+            return
+        sql = ctes + """
+            SELECT PRODUCT_LINE, VERSION PRODUCT_LINE_VERSION,
+                   GENERIC_PRODUCT_ID GN_GROUP, SERIALNUMBER SERIAL_NO,
+                   JDEPRODUCTID JDE_PRODUCT_ID, PSMVERSION PSM_VERSION,
+                   PARAMETERNAME PARAMETER_NAME, PARAMETERVALUE PARAMETER_VALUE,
+                   UNITS, CREATEDDATE PARAMETER_DATE, TESTHEADERID TESTHEADER_ID,
+                   PARAMETER_RESULT, BINH_BIN_DATETIME BINNING_DATE,
+                   BIN_SEQ_NO,
+                   LSL, USL,
+                   CASE WHEN LSL IS NULL AND USL IS NULL THEN NULL
+                        WHEN (LSL IS NOT NULL AND PARAMETERVALUE < LSL)
+                          OR (USL IS NOT NULL AND PARAMETERVALUE > USL) THEN 'Y'
+                        ELSE 'N' END OUT_OF_SPEC
+            FROM scoped
+        """
+        with self._connect() as conn:
+            with conn.cursor() as cursor:
+                cursor.arraysize = batch_size
+                cursor.prefetchrows = batch_size
+                cursor.execute(sql, binds)
+                names = [column[0] for column in cursor.description]
+                while True:
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    for values in batch:
+                        yield dict(zip(names, self._clean_row(values)))
 
     def iter_binning_records(self, filters, batch_size=1000):
-        columns = ["PRODUCT_LINE", "VERSION", "LOT_NO", "SERIAL_NO", "JDE_PRODUCT_ID",
+        columns = ["PRODUCT_LINE", "VERSION", "LOT_NO", "SERIAL_NO", "JDE_PRODUCT_ID", "GENERIC_PRODUCT_ID",
                    "BINH_BIN_DATETIME", "BINH_STATUS", "BIN_RULE", "BATCHSEQ", "BIN_SEQ_NO"]
         where, binds = self._binning_where("h", filters, "be")
         history_where, history_binds = self._binning_where("his", filters, "beh")
         status = filters.get("status")
+        status_filter = ""
         if status in ("PASS", "FAIL"):
-            where += " AND UPPER(TRIM(h.BINH_STATUS)) IN (:be_status_long, :be_status_short)"
+            status_filter = " AND UPPER(TRIM(BINH_STATUS)) IN (:be_status_long, :be_status_short)"
             binds.update(be_status_long=status, be_status_short=status[0])
         binds.update(history_binds)
         history = self._binning_table("DB_AUTO_BIN_HISTORY")
+        xref = self._binning_table("MB_SPEC_GENERIC_PRODUCT_XREF")
         history_join = f"""LEFT JOIN (
             SELECT his.PRODUCT_LINE, his.VERSION, his.SERIAL_NO, his.BIN_SEQ_NO,
                    his.BINH_BIN_DATETIME, his.JDE_PRODUCT_ID, MAX(his.BIN_RULE) BIN_RULE
@@ -569,10 +913,31 @@ class OracleBackend:
         ) hist ON hist.PRODUCT_LINE = h.PRODUCT_LINE AND hist.VERSION = h.VERSION
           AND hist.SERIAL_NO = h.SERIAL_NO AND hist.BIN_SEQ_NO = h.BIN_SEQ_NO
           AND hist.BINH_BIN_DATETIME = h.BINH_BIN_DATETIME AND hist.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID"""
+        xref_join = f"""LEFT JOIN (
+            SELECT DISTINCT PRODUCT_LINE, VERSION, JDE_PRODUCT_ID, GENERIC_PRODUCT_ID
+            FROM {xref}
+        ) gx ON gx.PRODUCT_LINE = h.PRODUCT_LINE AND gx.VERSION = h.VERSION
+          AND gx.JDE_PRODUCT_ID = h.JDE_PRODUCT_ID"""
         select = ["h.PRODUCT_LINE", "h.VERSION", "h.LOT_NO", "h.SERIAL_NO", "h.JDE_PRODUCT_ID",
+                  "gx.GENERIC_PRODUCT_ID",
                   "h.BINH_BIN_DATETIME", "h.BINH_STATUS", "NVL(h.RULE_DESC, hist.BIN_RULE) BIN_RULE",
                   "h.BATCHSEQ", "h.BIN_SEQ_NO"]
-        sql = f"SELECT {', '.join(select)} FROM {self._binning_table('DB_AUTO_BIN_HEADER')} h {history_join}{where} ORDER BY h.BINH_BIN_DATETIME DESC, h.SERIAL_NO, h.JDE_PRODUCT_ID"
+        sql = f"""
+            WITH ranked_header AS (
+              SELECT h.*,
+                     DENSE_RANK() OVER (
+                       PARTITION BY h.PRODUCT_LINE, h.VERSION, h.SERIAL_NO
+                       ORDER BY h.BIN_SEQ_NO DESC NULLS LAST
+                     ) ATTEMPT_RANK
+              FROM {self._binning_table('DB_AUTO_BIN_HEADER')} h{where}
+            ), latest_header AS (
+              SELECT * FROM ranked_header
+              WHERE ATTEMPT_RANK = 1{status_filter}
+            )
+            SELECT {', '.join(select)} FROM latest_header h {history_join} {xref_join}
+            WHERE NVL(UPPER(TRIM(NVL(h.RULE_DESC, hist.BIN_RULE))), ' ') NOT LIKE '%GENERIC PRODUCT:%NOT EXISTS%'
+            ORDER BY h.BINH_BIN_DATETIME DESC, h.SERIAL_NO, h.JDE_PRODUCT_ID
+        """
         with self._connect() as conn:
             with conn.cursor() as cursor:
                 cursor.arraysize = batch_size

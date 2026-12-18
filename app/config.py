@@ -28,6 +28,8 @@ def _bool(name: str, default: bool = False) -> bool:
 
 
 class Config:
+    APP_VERSION = "1.0.0"
+
     # --- Flask ---
     SECRET_KEY = os.environ.get("MTDS_SECRET_KEY", "dev-only-change-me")
     JSON_SORT_KEYS = False

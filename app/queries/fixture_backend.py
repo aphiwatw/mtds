@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 from collections import defaultdict
 
 from ..columns import TABLES, OPERATION_ROUTE
@@ -48,6 +49,12 @@ class FixtureBackend:
             "H10-7403-250": ["Fail", "Pass", "Fail", "Pass"],
             "H10-7405-150": ["Fail", "Fail", "Fail", "Fail"],
         }
+        self._binning_generic_product_xref = [
+            {"PRODUCT_LINE": "H10", "VERSION": 13, "JDE_PRODUCT_ID": "H10-0202-150", "GENERIC_PRODUCT_ID": "22229430-001"},
+            {"PRODUCT_LINE": "H10", "VERSION": 13, "JDE_PRODUCT_ID": "H10-7403-100", "GENERIC_PRODUCT_ID": "22229430-001"},
+            {"PRODUCT_LINE": "H10", "VERSION": 13, "JDE_PRODUCT_ID": "H10-7403-250", "GENERIC_PRODUCT_ID": "22229430-001"},
+            {"PRODUCT_LINE": "H10", "VERSION": 13, "JDE_PRODUCT_ID": "H10-7405-150", "GENERIC_PRODUCT_ID": "22229430"},
+        ]
         for event_index, (serial, sequence, stamp) in enumerate(fixture_events):
             self._binning_summary.append({"PRODUCT_LINE": "H10", "VERSION": 13,
                 "LOT_NO": serial, "SERIAL_NO": serial, "BIN_SEQ_NO": sequence,
@@ -711,8 +718,20 @@ class FixtureBackend:
         value = str(row.get("BINH_STATUS") or "").strip().upper()
         return value in (("PASS", "P") if status == "PASS" else ("FAIL", "F"))
 
-    def binning_dashboard(self, filters, row_cap):
-        from ..binning import RECORD_COLUMNS
+    @staticmethod
+    def _binning_missing_generic_rule(row):
+        rule = str(row.get("RULE_DESC") or row.get("BIN_RULE") or "")
+        normalized = " ".join(rule.upper().split())
+        return "GENERIC PRODUCT:" in normalized and "NOT EXISTS" in normalized
+
+    @staticmethod
+    def _binning_sequence_number(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return float("-inf")
+
+    def binning_dashboard(self, filters):
         events = [row for row in self._binning_summary if self._binning_matches(row, filters)]
         header = [row for row in self._binning_header if self._binning_matches(row, filters)]
         by_event = defaultdict(list)
@@ -749,14 +768,45 @@ class FixtureBackend:
                   "completed_serials": completed, "unresolved_serials": len(by_serial) - completed}
         totals["yield"] = round(100 * passed / completed, 1) if completed else None
 
+        current_versions = {}
+        for row in self._binning_generic_product_xref:
+            line, version = row["PRODUCT_LINE"], row["VERSION"]
+            current_versions[line] = max(current_versions.get(line, version), version)
+        current_xref = {(row["PRODUCT_LINE"], row["JDE_PRODUCT_ID"]): (row["VERSION"], row["GENERIC_PRODUCT_ID"])
+                        for row in self._binning_generic_product_xref
+                        if row["VERSION"] == current_versions.get(row["PRODUCT_LINE"])}
+        latest_sequences = {}
+        for row in header:
+            xref_mapping = current_xref.get((row.get("PRODUCT_LINE"), row.get("JDE_PRODUCT_ID")))
+            if xref_mapping is None or row.get("VERSION") != xref_mapping[0]:
+                continue
+            key = (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("SERIAL_NO"))
+            latest_sequences[key] = max(latest_sequences.get(key, float("-inf")),
+                                        self._binning_sequence_number(row.get("BIN_SEQ_NO")))
+
         product_statuses = defaultdict(set)
+        selected_jdes = set()
         for row in header:
             status = str(row.get("BINH_STATUS") or "").strip().upper()
-            key = (row.get("PRODUCT_LINE"), row.get("SERIAL_NO"), row.get("JDE_PRODUCT_ID"))
+            xref_key = (row.get("PRODUCT_LINE"), row.get("JDE_PRODUCT_ID"))
+            xref_mapping = current_xref.get(xref_key)
+            if xref_mapping is None or row.get("VERSION") != xref_mapping[0]:
+                continue
+            sequence_key = (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("SERIAL_NO"))
+            if self._binning_sequence_number(row.get("BIN_SEQ_NO")) != latest_sequences.get(sequence_key):
+                continue
+            if self._binning_missing_generic_rule(row):
+                continue
+            xref_version, generic_product = xref_mapping
+            selected_jdes.add((row.get("PRODUCT_LINE"), xref_version, row.get("JDE_PRODUCT_ID"), generic_product))
+            key = (row.get("PRODUCT_LINE"), xref_version, row.get("SERIAL_NO"),
+                   row.get("JDE_PRODUCT_ID"), generic_product)
             product_statuses[key].add(status)
-        product_counts = defaultdict(lambda: {"pass_count": 0, "fail_count": 0, "incomplete_count": 0})
-        for (_family, _serial, product), statuses in product_statuses.items():
-            counts = product_counts[product]
+        generic_serials = defaultdict(set)
+        jde_counts = defaultdict(lambda: {"pass_count": 0, "fail_count": 0, "incomplete_count": 0})
+        for (_family, version, serial, jde_product, product), statuses in product_statuses.items():
+            generic_serials[(_family, version, product)].add(serial)
+            counts = jde_counts[(_family, version, jde_product, product)]
             if statuses & {"PASS", "P"}:
                 counts["pass_count"] += 1
             elif statuses & {"FAIL", "F"}:
@@ -764,23 +814,182 @@ class FixtureBackend:
             elif statuses & {"INCOMPLETE DATA", "INCOMPLETE", "D"}:
                 counts["incomplete_count"] += 1
         products = []
-        for product, counts in sorted(product_counts.items(), key=lambda item: str(item[0] or "")):
-            resolved = counts["pass_count"] + counts["fail_count"]
-            products.append({"jde_product_id": product, **counts, "resolved_count": resolved,
-                "pass_rate": round(100 * counts["pass_count"] / resolved, 1) if resolved else None})
-        records = [dict((column, row.get(column)) for column in RECORD_COLUMNS)
-                   for row in header if self._binning_status_matches(row, filters.get("status", "ALL"))]
-        records.sort(key=lambda row: (str(row.get("BINH_BIN_DATETIME") or ""),
-                                      str(row.get("SERIAL_NO") or ""), str(row.get("JDE_PRODUCT_ID") or "")), reverse=True)
-        return {"summary": totals, "daily": daily, "products": products,
-                "records": records[:row_cap], "capped": len(records) > row_cap,
-                "row_cap": row_cap, "columns": RECORD_COLUMNS}
+        for family, version, jde_product, generic_product in sorted(
+                selected_jdes, key=lambda item: (str(item[2] or ""), str(item[3] or ""))):
+            counts = jde_counts[(family, version, jde_product, generic_product)]
+            total = len(generic_serials[(family, version, generic_product)])
+            products.append({"jde_product_id": jde_product, "generic_product_id": generic_product,
+                "current_version": version,
+                "total_count": total,
+                "pass_count": counts["pass_count"], "fail_count": counts["fail_count"],
+                "incomplete_count": counts["incomplete_count"],
+                "pass_rate": round(100 * counts["pass_count"] / total, 1) if total else None})
+        return {"summary": totals, "daily": daily, "products": products}
+
+    def _fixture_binning_parameter_rows(self, filters):
+        from datetime import timedelta
+        generic_by_jde = {
+            (row["PRODUCT_LINE"], row["VERSION"], row["JDE_PRODUCT_ID"]): row["GENERIC_PRODUCT_ID"]
+            for row in self._binning_generic_product_xref
+        }
+        parameters = (
+            ("IMAX1_0", "mA", None, 610.0, 395.0),
+            ("CWL_MIN1_0", "nm", 970.0, None, 974.0),
+            ("CWL_MAX1_0", "nm", None, 980.0, 976.0),
+        )
+        output = []
+        for index, event in enumerate(self._binning_header):
+            if event.get("PRODUCT_LINE") != filters["family"]:
+                continue
+            version = event.get("VERSION")
+            generic = generic_by_jde.get((event.get("PRODUCT_LINE"), version, event.get("JDE_PRODUCT_ID")))
+            if generic is None or self._binning_missing_generic_rule(event):
+                continue
+            stamp = parse_dt(event.get("BINH_BIN_DATETIME"))
+            if not stamp or not (filters["date_from"] <= stamp.date().isoformat() <= filters["date_to"]):
+                continue
+            if filters.get("serials") and str(event.get("SERIAL_NO") or "").upper() not in filters["serials"]:
+                continue
+            if filters.get("jde_product_id") and event.get("JDE_PRODUCT_ID") != filters["jde_product_id"]:
+                continue
+            if filters.get("generic_product_id") and str(generic) != filters["generic_product_id"]:
+                continue
+            for p_index, (parameter, units, lsl, usl, center) in enumerate(parameters):
+                serial_num = int(re.sub(r"\D", "", str(event.get("SERIAL_NO") or ""))[-3:] or index + 1)
+                value = center + ((serial_num * (p_index + 3) + index) % 17 - 8) * (0.4 if p_index else 1.2)
+                parameter_result = ("LOG" if lsl is None and usl is None else
+                    "FAIL" if (lsl is not None and value < lsl) or (usl is not None and value > usl) else "PASS")
+                if filters.get("status") in {"PASS", "FAIL"} and filters["status"] != parameter_result:
+                    continue
+                output.append({
+                    "id": f"{event.get('SERIAL_NO')}:{event.get('JDE_PRODUCT_ID')}:{parameter}",
+                    "product_line": event.get("PRODUCT_LINE"), "version": event.get("VERSION"),
+                    "serial": event.get("SERIAL_NO"), "jde_product_id": event.get("JDE_PRODUCT_ID"),
+                    "bin_seq_no": event.get("BIN_SEQ_NO"), "bin_time": stamp,
+                    "generic_product_id": generic, "parameter": parameter, "value": value,
+                    "psm_version": 13, "created": stamp - timedelta(seconds=75),
+                    "status": parameter_result, "lsl": lsl, "usl": usl, "units": units,
+                })
+        if filters.get("psm_version") != "ALL":
+            output = [row for row in output if row["psm_version"] == filters["psm_version"]]
+        return output
+
+    @staticmethod
+    def _capability_values(values, lsl, usl):
+        if not values:
+            return {"mean": None, "cpk": None, "ppk": None}
+        mean = sum(values) / len(values)
+        sigma = (sum((value - mean) ** 2 for value in values) / (len(values) - 1)) ** 0.5 if len(values) > 1 else None
+        mr_sigma = (sum(abs(values[i] - values[i - 1]) for i in range(1, len(values))) / (len(values) - 1) / 1.128) if len(values) > 1 else None
+        def index_for(spread):
+            if spread is None or spread <= 0:
+                return None
+            sides = []
+            if usl is not None:
+                sides.append((usl - mean) / (3 * spread))
+            if lsl is not None:
+                sides.append((mean - lsl) / (3 * spread))
+            return min(sides) if sides else None
+        return {"mean": mean, "cpk": index_for(mr_sigma), "ppk": index_for(sigma)}
+
+    def binning_parameter_summary(self, filters):
+        records = self._fixture_binning_parameter_rows(filters)
+        grouped = defaultdict(list)
+        for record in records:
+            grouped[(record["parameter"], record["jde_product_id"], record["generic_product_id"], record["psm_version"])].append(record)
+        rows = []
+        for (parameter, jde, generic, psm), items in sorted(grouped.items()):
+            items.sort(key=lambda row: row["created"])
+            values = [row["value"] for row in items]
+            lsl, usl = items[0]["lsl"], items[0]["usl"]
+            capabilities = self._capability_values(values, lsl, usl)
+            rows.append({"parameter": parameter, "jde_product_id": jde, "generic_product_id": generic,
+                         "psm_version": psm, "samples": len(items), "mean": capabilities["mean"],
+                         "min": min(values), "max": max(values), "lsl": lsl, "usl": usl,
+                         "units": items[0]["units"], "cpk": capabilities["cpk"], "ppk": capabilities["ppk"],
+                         "spec_kind": "BOTH" if lsl is not None and usl is not None else "USL" if usl is not None else "LSL",
+                         "out_of_spec": sum((lsl is not None and value < lsl) or (usl is not None and value > usl) for value in values),
+                         "unit_count": len({row["serial"] for row in records})})
+        xrefs = [row for row in self._binning_generic_product_xref
+                 if row["PRODUCT_LINE"] == filters["family"]]
+        current_version = max((row["VERSION"] for row in xrefs), default=None)
+        xrefs = [row for row in xrefs if row["VERSION"] == current_version]
+        return {"rows": rows, "units": len({row["serial"] for row in records}),
+                "current_product_line_version": str(current_version) if current_version is not None else None,
+                "options": {
+                    "generic_groups": sorted({str(row["GENERIC_PRODUCT_ID"]) for row in xrefs if row.get("GENERIC_PRODUCT_ID") is not None}),
+                    "jde_products": sorted({str(row["JDE_PRODUCT_ID"]) for row in xrefs if row.get("JDE_PRODUCT_ID") is not None}),
+                    "psm_versions": [13] if records or not filters.get("date_from") else [],
+                }}
+
+    def binning_parameter_series(self, filters, parameters):
+        if isinstance(parameters, str):
+            parameters = [parameters]
+        records = [row for row in self._fixture_binning_parameter_rows(filters)
+                   if row["parameter"] in parameters
+                   and row["jde_product_id"] == filters.get("jde_product_id")
+                   and row["psm_version"] == filters.get("psm_version")]
+        records.sort(key=lambda row: row["created"])
+        series = []
+        for parameter in parameters:
+            matched = [row for row in records if row["parameter"] == parameter]
+            points = [{"id": row["id"], "serial": row["serial"], "value": row["value"],
+                       "time": row["created"].isoformat(), "status": row["status"],
+                       "lsl": row["lsl"], "usl": row["usl"], "units": row["units"],
+                       "psm_version": row["psm_version"]} for row in matched]
+            first = matched[0] if matched else {}
+            series.append({"parameter": parameter, "points": points, "total_points": len(points),
+                           "units": first.get("units"), "lsl": first.get("lsl"), "usl": first.get("usl")})
+        points = series[0]["points"] if series else []
+        first = records[0] if records else {}
+        return {"points": points, "total_points": sum(item["total_points"] for item in series), "too_many_points": False,
+                "parameter": parameters[0] if parameters else None, "series": series,
+                "jde_product_id": filters.get("jde_product_id"),
+                "psm_version": filters.get("psm_version"), "units": first.get("units"),
+                "lsl": first.get("lsl"), "usl": first.get("usl"),
+                "current_product_line_version": str(max((row["VERSION"] for row in self._binning_generic_product_xref
+                    if row["PRODUCT_LINE"] == filters["family"]), default=""))}
+
+    def iter_binning_parameter_records(self, filters):
+        for row in self._fixture_binning_parameter_rows(filters):
+            yield {
+                "PRODUCT_LINE": row["product_line"], "PRODUCT_LINE_VERSION": row["version"],
+                "GN_GROUP": row["generic_product_id"], "SERIAL_NO": row["serial"],
+                "JDE_PRODUCT_ID": row["jde_product_id"], "PSM_VERSION": row["psm_version"],
+                "PARAMETER_NAME": row["parameter"], "PARAMETER_VALUE": row["value"],
+                "UNITS": row["units"], "PARAMETER_DATE": row["created"],
+                "TESTHEADER_ID": None, "PARAMETER_RESULT": row["status"],
+                "BINNING_DATE": row["bin_time"], "BIN_SEQ_NO": row["bin_seq_no"],
+                "LSL": row["lsl"], "USL": row["usl"],
+                "OUT_OF_SPEC": "Y" if (row["lsl"] is not None and row["value"] < row["lsl"])
+                    or (row["usl"] is not None and row["value"] > row["usl"]) else "N",
+            }
 
     def iter_binning_records(self, filters):
         from ..binning import RECORD_COLUMNS
-        rows = [dict((column, row.get(column)) for column in RECORD_COLUMNS)
-                for row in self._binning_header if self._binning_matches(row, filters)
-                and self._binning_status_matches(row, filters.get("status", "ALL"))]
+        candidates = [row for row in self._binning_header if self._binning_matches(row, filters)]
+        generic_by_jde = {
+            (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("JDE_PRODUCT_ID")): row.get("GENERIC_PRODUCT_ID")
+            for row in self._binning_generic_product_xref
+        }
+        latest_sequences = {}
+        for row in candidates:
+            key = (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("SERIAL_NO"))
+            latest_sequences[key] = max(latest_sequences.get(key, float("-inf")),
+                                        self._binning_sequence_number(row.get("BIN_SEQ_NO")))
+        rows = []
+        for row in candidates:
+            sequence_key = (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("SERIAL_NO"))
+            if self._binning_sequence_number(row.get("BIN_SEQ_NO")) != latest_sequences[sequence_key]:
+                continue
+            if not self._binning_status_matches(row, filters.get("status", "ALL")):
+                continue
+            if self._binning_missing_generic_rule(row):
+                continue
+            record = dict((column, row.get(column)) for column in RECORD_COLUMNS)
+            record["GENERIC_PRODUCT_ID"] = generic_by_jde.get(
+                (row.get("PRODUCT_LINE"), row.get("VERSION"), row.get("JDE_PRODUCT_ID")))
+            rows.append(record)
         rows.sort(key=lambda row: (str(row.get("BINH_BIN_DATETIME") or ""),
                                   str(row.get("SERIAL_NO") or ""), str(row.get("JDE_PRODUCT_ID") or "")), reverse=True)
         return iter(rows)
